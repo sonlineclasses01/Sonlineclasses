@@ -206,6 +206,35 @@ footer .f2{color:#c4b5fd;font-size:.8rem;margin-top:4px}
 @keyframes birthdayGlow{from{box-shadow:0 0 0 rgba(225,29,72,.2)}to{box-shadow:0 0 30px rgba(225,29,72,.6)}}
 .birthday-card h3{color:#9f1239}
 
+/* ---------- progress reports ---------- */
+.rc{max-width:760px;margin:14px auto;background:#fff;border-radius:18px;overflow:hidden;
+  box-shadow:0 14px 40px rgba(15,35,75,.16);border:1px solid #e3e9f5}
+.rc-head{display:flex;align-items:center;gap:16px;padding:20px 22px;color:#fff;
+  background:linear-gradient(120deg,#0f2a5c,#1d4ed8);border-bottom:5px solid #d4a13e}
+.rc-emblem{width:72px;height:72px;flex:none}
+.rc-school{font:800 1.5rem/1.1 'Baloo 2'}
+.rc-school small{display:block;font:600 .78rem Nunito;letter-spacing:.6px;opacity:.9;margin-top:4px}
+.rc-body{padding:20px 22px}
+.rc-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.rc-meta div{background:#f3f6fc;border-radius:12px;padding:8px 12px}
+.rc-meta span{display:block;font-size:.7rem;text-transform:uppercase;letter-spacing:.5px;color:#5b6b8c}
+.rc-meta b{color:#0f2a5c}
+.rc-title{font:800 1.15rem 'Baloo 2';color:#0f2a5c;border-left:5px solid #d4a13e;padding-left:10px;margin:16px 0 8px}
+.rc-text p{margin:.6em 0;line-height:1.7}
+.rc-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;
+  padding:14px 22px;background:#f3f6fc;border-top:1px solid #e3e9f5;font-size:.82rem;color:#5b6b8c}
+@media print{
+  .topbar,footer,.banner,.tabs,.noprint,#toast{display:none!important}
+  body{background:#fff}
+  .rc{box-shadow:none;border:1px solid #ccc;margin:0 auto}
+  #app{display:none!important}
+  .back{position:static;background:none;padding:0}
+  .modal{box-shadow:none;transform:none;max-width:none}
+  .modal .x{display:none}
+}
+
+/* ---------- end of piece 1 ---------- */
+
 @media(max-width:640px){
   .topbar{padding:8px 12px}
   .brand-name{font-size:1rem}
@@ -981,10 +1010,10 @@ const TABS={
   admin:[['overview','Overview','🚀'],['live','My Live','🔴'],['calendar','Calendar','📅'],
          ['users','Users','👥'],['students','Students','🎓'],['lessons','Lessons & Games','📚'],
          ['assignments','Assignments','📝'],['classwork','Classwork','✍️'],['resources','Resources','📂'],['results','Results','⭐'],
-         ['news','Announcements','📢'],['messages','Messages','✉️'],['settings','Settings','⚙️']],
+         ['news','Announcements','📢'],['messages','Messages','✉️'],['settings','Settings','⚙️'],['reports','Progress Reports','📄']],
   parent:[['children','My Children','👨‍👩‍👧'],['overview','Overview','🚀'],['live','My Live','🔴'],
           ['calendar','Calendar','📅'],['assignments','Assignments','📝'],['classwork','Classwork','✍️'],['results','Results','⭐'],
-          ['news','Announcements','📢']]
+          ['news','Announcements','📢'],['reports','Progress Reports','📄']]
 };
 
 const VIEWS={
@@ -1013,7 +1042,8 @@ const VIEWS={
   messages:u=>messagesHTML(),
   profile:u=>profileHTML(u),
   children:u=>childrenHTML(u),
-  settings:u=>settingsHTML(u)
+  settings:u=>settingsHTML(u),
+  reports:u=>u.role==='parent'?prParentHTML(u):prAdminHTML(u)
 };
 
 function dashHTML(u){
@@ -1950,6 +1980,100 @@ function staffOverview(u){
 }
 
 /* =========================================================================
+   PROGRESS REPORTS (AI generated)
+   ========================================================================= */
+const PR={list:[],loaded:false};
+const prUrl=()=>String(cfg.supabaseUrl).replace(/\/+$/,'')+'/rest/v1/progress_reports';
+
+async function prLoad(){
+  try{
+    await authFresh();
+    const r=await fetch(prUrl()+'?select=*&order=created_at.desc&limit=500',{headers:sbHeaders()});
+    if(!r.ok)throw new Error('load '+r.status);
+    PR.list=await r.json();PR.loaded=true;
+  }catch(e){console.error(e);PR.list=[];PR.loaded=true;toast('Could not load progress reports.',true)}
+}
+
+const EMBLEM=`<svg class="rc-emblem" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#f6d27a"/><stop offset="1" stop-color="#c8901f"/></linearGradient></defs>
+  <circle cx="50" cy="50" r="46" fill="#0a1f47" stroke="url(#g1)" stroke-width="4"/>
+  <circle cx="50" cy="50" r="38" fill="none" stroke="url(#g1)" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="40" y="66" text-anchor="middle" font-family="Baloo 2,Arial" font-weight="800" font-size="56" fill="url(#g1)">S</text>
+  <text x="62" y="60" text-anchor="middle" font-family="Baloo 2,Arial" font-weight="800" font-size="40" fill="#ffffff" opacity=".95">L</text>
+</svg>`;
+
+function reportCard(r){
+  const paras=String(r.report_text||'').split(/\n+/).filter(Boolean).map(p=>'<p>'+esc(p)+'</p>').join('');
+  const stu=getUser(r.student_email);
+  const gs=grades().filter(g=>String(g.email).toLowerCase()===String(r.student_email).toLowerCase());
+  const tb=gs.length?`<div class="rc-title">Subject results</div><div class="tw"><table class="tbl">
+    <tr><th>Subject</th><th>Score</th><th>Grade</th><th>Remark</th></tr>
+    ${gs.map(g=>{const gr=gradeOf(Number(g.score));return `<tr><td>${esc(g.subject)}</td><td><b>${g.score}%</b></td><td>${gr[0]}</td><td>${gr[1]}</td></tr>`}).join('')}
+  </table></div>`:'';
+  return `<div class="rc">
+    <div class="rc-head">${EMBLEM}
+      <div class="rc-school">Sonline Classes<small>LEARN · PLAY · SHINE &nbsp;|&nbsp; TERM PROGRESS REPORT</small></div></div>
+    <div class="rc-body">
+      <div class="rc-meta">
+        <div><span>Learner</span><b>${esc(r.student_name||(stu&&stu.fullname)||r.student_email)}</b></div>
+        <div><span>Class</span><b>${esc(r.class||(stu&&stu.cls)||'—')}</b></div>
+        <div><span>Term</span><b>${esc(r.term)}</b></div>
+        <div><span>Date</span><b>${fmtDate(r.published_at||r.created_at)}</b></div>
+      </div>
+      ${tb}
+      <div class="rc-title">Teacher's comment</div>
+      <div class="rc-text">${paras}</div>
+    </div>
+    <div class="rc-foot"><span>Sonline Classes · 100% online, Grade 1 to Grade 12</span><span>${esc(cfg.email)}</span></div>
+  </div>`;
+}
+
+async function prGenerate(email,term){
+  await authFresh();
+  const r=await fetch(String(cfg.supabaseUrl).replace(/\/+$/,'')+'/functions/v1/hyper-worker',{
+    method:'POST',headers:sbHeaders(),body:JSON.stringify({student_email:email,term})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||('failed '+r.status));
+  return j.report;
+}
+
+function prAdminHTML(u){
+  if(!PR.loaded){prLoad().then(()=>{if(state.tab==='reports')render()});return '<div class="card"><p class="mut">Loading reports…</p></div>'}
+  const studs=users().filter(x=>x.role==='student');
+  const drafts=PR.list.filter(x=>x.status==='draft'),pub=PR.list.filter(x=>x.status==='published');
+  const row=r=>`<div class="rowline"><div><b>${esc(r.student_name||r.student_email)}</b> <span class="badge ${r.status==='published'?'ok':'warn'}">${r.status}</span>
+    <div class="mut small">${esc(r.class||'')} · ${esc(r.term)} · ${fmtDate(r.created_at)}</div></div>
+    <div><button class="btn sm o" data-act="pr-view" data-id="${r.id}">Read</button>
+    ${r.status==='draft'?`<button class="btn sm ok" data-act="pr-publish" data-id="${r.id}">Publish</button>`:''}
+    <button class="btn sm r" data-act="pr-del" data-id="${r.id}">✕</button></div></div>`;
+  return `<h2>📄 Progress reports</h2>
+  <div class="card"><h3>✨ Generate a report</h3>
+    <p class="mut small">The AI writes a warm, honest draft from the learner's results. Read it, then publish it for parents.</p>
+    <div class="fgrid">
+      <div class="fg"><label>Student</label><select id="prStu">${studs.map(s=>`<option value="${esc(s.email)}">${esc(s.fullname)} (${esc(s.cls||'')})</option>`).join('')}</select></div>
+      <div class="fg"><label>Term</label><input id="prTerm" value="First Term 2027"></div>
+    </div>
+    <button class="btn" data-act="pr-generate">✨ Generate report</button></div>
+  <div class="card"><h3>Drafts (${drafts.length})</h3>${drafts.map(row).join('')||'<p class="mut">No drafts.</p>'}</div>
+  <div class="card"><h3>Published (${pub.length})</h3>${pub.map(row).join('')||'<p class="mut">Nothing published yet.</p>'}</div>`;
+}
+
+function prParentHTML(u){
+  const c=parentChild(u);
+  if(!c)return noChildNote();
+  if(!PR.loaded){prLoad().then(()=>{if(state.tab==='reports')render()});return parentBar(u)+'<div class="card"><p class="mut">Loading…</p></div>'}
+  const mine=PR.list.filter(r=>String(r.student_email).toLowerCase()===String(c.email).toLowerCase()&&r.status==='published');
+  return parentBar(u)+`<h2>📄 Progress reports · ${esc(c.fullname)}</h2>`+
+    (mine.map(r=>`<div class="card"><div class="rowline" style="border:0"><div><b>${esc(r.term)}</b>
+      <div class="mut small">Published ${fmtDate(r.published_at||r.created_at)}</div></div>
+      <button class="btn sm" data-act="pr-view" data-id="${r.id}">Open report</button></div></div>`).join('')
+    ||'<div class="card"><p class="mut">No progress report has been published yet. You will see it here as soon as it is ready.</p></div>');
+}
+
+/* ---------- end of piece 2 ---------- */
+
+/* =========================================================================
    ACTION HANDLERS
    ========================================================================= */
 const A={};
@@ -2068,6 +2192,40 @@ A['del-user']=async el=>{
   try{await sbRpc('admin_delete_user',{p_email:em});await authLoadUsers();toast('User deleted.')}catch(e){toast(e.message,true)}
   render();
 };
+
+A['pr-generate']=async el=>{
+  const email=$('#prStu')?.value,term=($('#prTerm')?.value||'').trim();
+  if(!email||!term)return toast('Pick a student and type the term.',true);
+  el.disabled=true;el.textContent='Writing…';
+  try{await prGenerate(email,term);await prLoad();toast('Draft ready. Read it, then publish.')}
+  catch(e){toast(e.message,true)}
+  render();
+};
+A['pr-view']=el=>{
+  const r=PR.list.find(x=>x.id===el.dataset.id);if(!r)return;
+  showModal(reportCard(r)+'<div class="noprint" style="margin-top:12px"><button class="btn" onclick="window.print()">🖨 Print / Save as PDF</button></div>');
+  const u=me();
+  if(u&&u.role==='parent'&&r.status==='published'){
+    fetch(String(cfg.supabaseUrl).replace(/\/+$/,'')+'/rest/v1/progress_report_views',{method:'POST',
+      headers:sbHeaders({'Prefer':'return=minimal'}),body:JSON.stringify({report_id:r.id})}).catch(()=>{});
+  }
+};
+A['pr-publish']=async el=>{
+  if(!confirm('Publish this report so the parent can see it?'))return;
+  await authFresh();
+  const r=await fetch(prUrl()+'?id=eq.'+encodeURIComponent(el.dataset.id),{method:'PATCH',
+    headers:sbHeaders({'Prefer':'return=minimal'}),body:JSON.stringify({status:'published',published_at:new Date().toISOString()})});
+  if(!r.ok)return toast('Could not publish.',true);
+  await prLoad();toast('Published. The parent can now see it.');render();
+};
+A['pr-del']=async el=>{
+  if(!confirm('Delete this report?'))return;
+  await authFresh();
+  await fetch(prUrl()+'?id=eq.'+encodeURIComponent(el.dataset.id),{method:'DELETE',headers:sbHeaders({'Prefer':'return=minimal'})});
+  await prLoad();toast('Deleted.');render();
+};
+
+/* ---------- end of piece 3 ---------- */
 
 window.addEventListener('message',e=>{
   const d=e.data;if(!d||d.sonline!==1||d.type!=='score')return;

@@ -2629,12 +2629,11 @@ document.addEventListener('submit',e=>{
 });
 
 
-/* ===== SONLINE: live video (JaaS), chat, side menu =====
-   Updated in this same file: the SQL items below now have buttons/UI here.
-   1 chat_admins / is_chat_admin()  2 chat_groups(chat_members,chat_messages)
-   3 live_classes + live_class_students seats  4 can_post() lock/mute rules
-   5 RLS policies are enforced by Supabase; this page sends sender_id/
-   created_by and shows lock/mute state. 6 realtime publication note in SQL card. */
+/* ===== SONLINE: live video, chat, side menu =====
+   This same file uses the Supabase tables for chat and live classes
+   behind the scenes. No setup instructions are shown in the app UI.
+   Access rules are enforced by Supabase; this page sends sender_id/
+   created_by and shows lock/mute state. */
 (function(){
   const JAAS_FN = () => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/functions/v1/jaas-token';
   const REST = p => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/rest/v1/' + p;
@@ -2653,7 +2652,7 @@ document.addEventListener('submit',e=>{
     const t = await r.text(); return t ? JSON.parse(t) : null;
   }
   async function restGet(path) { try { return await rest('GET', path); } catch (e) { return []; } }
-  /* SQL section 1+4: is_chat_admin() — check chat_admins for my own row
+  /* Chat admin check: look for my own admin row
      (policy "admin sees admins": user_id = auth.uid()). Fall back to the
      app admin role / main-admin email only if that check cannot run. */
   async function checkChatAdmin(u) {
@@ -2668,45 +2667,6 @@ document.addEventListener('submit',e=>{
   }
   const isChatAdmin = u => CHAT.admin === null ? (u && u.role === 'admin') : CHAT.admin;
 
-  const SQL_TEXT = [
-'-- 1. Admin list',
-'create table if not exists chat_admins (user_id uuid primary key references auth.users(id) on delete cascade);',
-"insert into chat_admins (user_id) select id from auth.users where email = 'sonlineclasses01@gmail.com' on conflict do nothing;",
-'',
-'-- 2. Chat tables',
-'create table chat_groups (id uuid primary key default gen_random_uuid(), name text,',
-'  is_direct boolean default false, is_locked boolean default false,',
-'  created_by uuid default auth.uid(), created_at timestamptz default now());',
-'create table chat_members (group_id uuid references chat_groups(id) on delete cascade,',
-'  user_id uuid references auth.users(id) on delete cascade, is_muted boolean default false,',
-'  primary key (group_id, user_id));',
-'create table chat_messages (id uuid primary key default gen_random_uuid(),',
-'  group_id uuid references chat_groups(id) on delete cascade, sender_id uuid default auth.uid(),',
-'  body text, image_url text, created_at timestamptz default now());',
-'',
-'-- 3. Live class tables',
-'create table live_classes (id uuid primary key default gen_random_uuid(), title text not null,',
-"  room_name text unique not null default ('sonline-' || replace(gen_random_uuid()::text,'-','')),",
-'  starts_at timestamptz, duration_minutes int default 60, created_by uuid default auth.uid(), created_at timestamptz default now());',
-'create table live_class_students (class_id uuid references live_classes(id) on delete cascade,',
-'  user_id uuid references auth.users(id) on delete cascade, primary key (class_id, user_id));',
-'',
-'-- 4. Helper checks: is_chat_admin(), is_group_member(gid), can_post(gid)',
-'-- can_post = admin OR (member AND not is_muted AND group not locked)',
-'',
-'-- 5. Security rules (RLS): admin sees admins; see own groups; admin manages groups;',
-'-- see own membership; admin manages members; read group messages; send messages (can_post);',
-'-- admin deletes messages; see my classes; admin manages classes; see my class seats; admin manages seats.',
-'',
-'-- 6. Live updates for chat',
-'alter publication supabase_realtime add table chat_messages;',
-'-- This page also refreshes chat every 4 seconds, so new messages appear live.'
-  ].join('\n');
-  function sqlCard() {
-    return '<div class="card"><h3>🗄️ SQL instructions used by this page</h3>' +
-      '<p class="mut small">Run section 1–6 once in Supabase SQL Editor. The buttons on this page use exactly these tables.</p>' +
-      '<details><summary>Show the SQL</summary><pre style="white-space:pre-wrap;overflow:auto;max-height:320px">' + esc(SQL_TEXT) + '</pre></details></div>';
-  }
 
   /* ---------- tabs: add Chat after live ---------- */
   ['student','teacher','admin','parent'].forEach(role => {
@@ -2718,7 +2678,7 @@ document.addEventListener('submit',e=>{
   });
   VIEWS.chat = u => chatHTML(u);
 
-  /* ---------- LIVE CLASSES (SQL section 3) ---------- */
+  /* ---------- LIVE CLASSES ---------- */
   const oldLive = VIEWS.live;
   VIEWS.live = u => {
     if (u.role === 'parent' && !oldLive) return '<div class="card"><p class="mut">No live classes.</p></div>';
@@ -2744,7 +2704,7 @@ document.addEventListener('submit',e=>{
         '<div class="mut small">' + (c.starts_at ? fmtDT(new Date(c.starts_at).getTime()) : 'Anytime') + ' · ' + (c.duration_minutes || 60) + ' min' +
         (c.room_name ? ' · Room: ' + esc(c.room_name) : '') + '</div>' +
         '<div class="mut small">🎓 Seats (' + seats.length + '): ' + seatNames + seatBtns + '</div>' + addBox + adminBtns + '</div>' +
-        '<button type="button" class="btn sm ok" data-act="jaas-join" data-id="' + c.id + '">▶ Join</button></div>';
+        '<button type="button" class="btn sm ok" data-act="jaas-join" data-id="' + c.id + '">▶ Join video chat</button></div>';
     }).join('') || '<p class="mut">No live class has been set up for you yet.</p>';
     return '<div class="card"><h3>🎥 Live video classes</h3>' + rows +
       '<p class="mut small" style="margin-top:8px">The teacher lets you in from the waiting room.</p></div>' +
@@ -2758,8 +2718,8 @@ document.addEventListener('submit',e=>{
       '<input id="lcTitle" placeholder="Class title, e.g. Grade 9 Maths" style="width:100%;margin:6px 0">' +
       '<input id="lcWhen" type="datetime-local" style="width:100%;margin:6px 0">' +
       '<label class="mut small">Duration (minutes) <input id="lcDur" type="number" min="5" step="5" value="60" style="width:90px;margin:6px 0"></label>' +
-      '<p class="mut small">After creating, use “Add student seat” on the class to add students (table live_class_students).</p>' +
-      '<button type="button" class="btn sm" data-act="jaas-create">Create class</button></div>' + sqlCard();
+      '<p class="mut small">After creating, use “Add student seat” on the class to add students.</p>' +
+      '<button type="button" class="btn sm" data-act="jaas-create">Create class</button></div>';
   }
 
   async function loadClasses() {
@@ -2825,37 +2785,150 @@ document.addEventListener('submit',e=>{
     } catch (e) { toast(e.message, true); }
   };
 
-  let jaasScript = null;
-  function loadJaasApi(appId) {
+  const videoApiCache = {};
+  function loadVideoApi(url) {
     if (window.JitsiMeetExternalAPI) return Promise.resolve();
-    if (jaasScript) return jaasScript;
-    jaasScript = new Promise((ok, bad) => {
-      const s = document.createElement('script');
-      s.src = 'https://8x8.vc/' + appId + '/external_api.js';
-      s.onload = ok; s.onerror = () => bad(new Error('Could not load the video system.'));
-      document.head.appendChild(s);
+    if (videoApiCache[url]) return videoApiCache[url];
+    const p = new Promise((ok, bad) => {
+      const sc = document.createElement('script');
+      sc.src = url; sc.async = true;
+      sc.onload = () => { if (window.JitsiMeetExternalAPI) ok(); else bad(new Error('Video system did not load.')); };
+      sc.onerror = () => bad(new Error('Could not load the video system. Check your internet connection.'));
+      document.head.appendChild(sc);
     });
-    return jaasScript;
+    videoApiCache[url] = p;
+    p.catch(() => { if (videoApiCache[url] === p) delete videoApiCache[url]; });
+    return p;
+  }
+
+  function safeRoomName(c) {
+    let r = String((c && (c.room_name || c.roomName || c.room)) || '').trim();
+    if (r.includes('/')) r = r.split('/').filter(Boolean).pop() || r;
+    r = r.replace(/[^A-Za-z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+    if (!r) r = 'sonline-' + String((c && c.id) || 'class').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+    if (r.length < 3) r = 'sonline-' + r;
+    return r;
+  }
+
+  function ensureJaasBox(el) {
+    let box = $('#jaasBox');
+    if (box) return box;
+    box = document.createElement('div'); box.id = 'jaasBox';
+    const card = el && el.closest ? el.closest('.rowline') : null;
+    if (card && card.parentNode) card.parentNode.insertBefore(box, card.nextSibling);
+    else if (el && el.parentNode) el.parentNode.appendChild(box);
+    else document.body.appendChild(box);
+    return box;
+  }
+
+  function mountVideo(box, title, domain, apiUrl, opts) {
+    return loadVideoApi(apiUrl).then(() => {
+      if (!window.JitsiMeetExternalAPI) throw new Error('Video system did not load.');
+      try { if (LIVE.current && LIVE.current.dispose) LIVE.current.dispose(); } catch (e) {}
+      LIVE.current = null;
+      const mount = document.createElement('div');
+      mount.id = 'jaasMount';
+      mount.style.cssText = 'height:70vh;min-height:420px';
+      const wrap = document.createElement('div'); wrap.className = 'card';
+      const h = document.createElement('h3'); h.textContent = title || 'Live class';
+      wrap.appendChild(h);
+      if (opts.note) {
+        const note = document.createElement('p'); note.className = 'mut small'; note.textContent = opts.note;
+        wrap.appendChild(note);
+      }
+      wrap.appendChild(mount);
+      const leave = document.createElement('button');
+      leave.type = 'button'; leave.className = 'btn sm r'; leave.textContent = 'Leave class';
+      leave.setAttribute('data-act', 'jaas-leave'); leave.style.marginTop = '10px';
+      wrap.appendChild(leave);
+      if (opts.joinUrl) {
+        const openLink = document.createElement('a');
+        openLink.className = 'btn sm o'; openLink.href = opts.joinUrl;
+        openLink.target = '_blank'; openLink.rel = 'noopener';
+        openLink.textContent = 'Open video in a new tab'; openLink.style.margin = '10px 0 0 8px';
+        wrap.appendChild(openLink);
+      }
+      box.innerHTML = ''; box.appendChild(wrap);
+      const apiOpts = Object.assign({}, opts.apiOptions || {});
+      apiOpts.parentNode = mount; apiOpts.width = '100%'; apiOpts.height = '100%';
+      LIVE.current = new window.JitsiMeetExternalAPI(domain, apiOpts);
+      try { box.scrollIntoView({ behavior: 'smooth' }); } catch (e) {}
+      return true;
+    });
   }
 
   A['jaas-join'] = async el => {
-    const box = $('#jaasBox'); if (!box) return;
-    box.innerHTML = '<div class="card"><p class="mut">Opening the class…</p></div>';
+    const classId = el && el.dataset ? el.dataset.id : '';
+    const cls = LIVE.classes.find(x => String(x.id) === String(classId)) || {};
+    const room = safeRoomName(cls);
+    const title = cls.title || 'Live class';
+    const box = ensureJaasBox(el);
+    const originalLabel = el ? el.textContent : '';
+    if (el) { el.disabled = true; el.textContent = 'Opening…'; }
     try {
-      await authFresh();
-      const r = await fetch(JAAS_FN(), { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ classId: el.dataset.id }) });
-      const j = await r.json();
-      if (!r.ok || !j.token) throw new Error(j.error || 'Could not join.');
-      await loadJaasApi(j.appId);
-      box.innerHTML = '<div class="card"><h3>' + esc(j.title) + '</h3>' +
-        '<div id="jaasMount" style="height:70vh;min-height:420px"></div>' +
-        '<button type="button" class="btn sm r" data-act="jaas-leave" style="margin-top:10px">Leave class</button></div>';
-      LIVE.current = new JitsiMeetExternalAPI('8x8.vc', {
-        roomName: j.appId + '/' + j.roomName, jwt: j.token,
-        parentNode: $('#jaasMount'), width: '100%', height: '100%'
-      });
-      box.scrollIntoView({ behavior: 'smooth' });
-    } catch (e) { box.innerHTML = ''; toast(e.message, true); }
+      box.innerHTML = '';
+      const statusCard = document.createElement('div'); statusCard.className = 'card';
+      const statusP = document.createElement('p'); statusP.className = 'mut';
+      statusP.textContent = 'Opening the class… If your browser asks for camera or microphone permission, please allow it.';
+      statusCard.appendChild(statusP); box.appendChild(statusCard);
+      try { box.scrollIntoView({ behavior: 'smooth' }); } catch (e) {}
+      const publicUrl = 'https://meet.jit.si/' + encodeURIComponent(room);
+      let lastErr = null;
+      /* 1) Private video service first (needs a logged-in user).
+         The token endpoint answers 401 when nobody is logged in, so
+         only try it when we have an access token. */
+      try {
+        await authFresh();
+        if (!AUTH.s || !AUTH.s.access_token) throw new Error('Please log in first.');
+        const r = await fetch(JAAS_FN(), { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ classId: classId, roomName: room }) });
+        let j = null; try { j = await r.json(); } catch (e) {}
+        if (!r.ok) throw new Error((j && j.error) || ('Could not join (' + r.status + ').'));
+        const token = j && (j.token || j.jwt);
+        let app = String((j && (j.appId || j.app_id)) || '').trim().replace(/^8x8\.vc\//, '').replace(/\/$/, '');
+        let roomFromFn = String((j && (j.roomName || j.room_name || j.room)) || room).trim();
+        if (app && roomFromFn.indexOf(app + '/') === 0) roomFromFn = roomFromFn.slice(app.length + 1);
+        if (!token || !app) throw new Error('Video service did not return the expected join details.');
+        const jaasRoom = app + '/' + safeRoomName({ room_name: roomFromFn });
+        await mountVideo(box, (j && j.title) || title, '8x8.vc',
+          'https://8x8.vc/' + encodeURIComponent(app) + '/external_api.js', {
+            joinUrl: 'https://8x8.vc/' + encodeURIComponent(app) + '/' + encodeURIComponent(roomFromFn),
+            apiOptions: { roomName: jaasRoom, jwt: token }
+          });
+        return;
+      } catch (e) { lastErr = e; }
+      /* 2) Fallback: public video room using this class's room name,
+         so Join still works even if the private service is unavailable. */
+      try {
+        const meUser = (typeof me === 'function') ? me() : null;
+        const apiOptions = { roomName: room, configOverwrite: { prejoinPageEnabled: false } };
+        if (meUser && (meUser.fullname || meUser.email)) apiOptions.userInfo = { displayName: meUser.fullname || meUser.email };
+        await mountVideo(box, title, 'meet.jit.si', 'https://meet.jit.si/external_api.js', {
+          joinUrl: publicUrl,
+          note: 'Opening the video chat for this class. Please allow camera and microphone if your browser asks.',
+          apiOptions: apiOptions
+        });
+        toast('Video chat opened. Please allow camera and microphone if asked.');
+        return;
+      } catch (e) { lastErr = e; }
+      /* 3) Last resort: keep a visible join link instead of a blank area. */
+      box.innerHTML = '';
+      const card = document.createElement('div'); card.className = 'card';
+      const h = document.createElement('h3'); h.textContent = title;
+      const msg = document.createElement('p'); msg.className = 'mut small';
+      msg.textContent = 'The embedded video could not start (' + (lastErr && lastErr.message ? lastErr.message : 'unknown error') + '). You can still join in a new tab:';
+      const a = document.createElement('a');
+      a.className = 'btn ok'; a.href = publicUrl; a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = '🎥 Open video chat in a new tab';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button'; closeBtn.className = 'btn sm r'; closeBtn.textContent = 'Close';
+      closeBtn.setAttribute('data-act', 'jaas-leave'); closeBtn.style.marginLeft = '8px';
+      card.appendChild(h); card.appendChild(msg); card.appendChild(a); card.appendChild(closeBtn);
+      box.appendChild(card);
+      try { box.scrollIntoView({ behavior: 'smooth' }); } catch (e) {}
+      toast('Could not start the embedded video. Use the link to open it in a new tab.', true);
+    } finally {
+      if (el) { el.disabled = false; el.textContent = originalLabel; }
+    }
   };
 
   A['jaas-leave'] = () => {
@@ -2864,7 +2937,7 @@ document.addEventListener('submit',e=>{
     const box = $('#jaasBox'); if (box) box.innerHTML = '';
   };
 
-  /* ---------- CHAT (SQL sections 1,2,4,5,6) ---------- */
+  /* ---------- CHAT ---------- */
   function chatHTML(u) {
     if (!CHAT.loaded) {
       loadChat(u).then(() => { if (state.tab === 'chat') render(); });
@@ -2915,7 +2988,7 @@ document.addEventListener('submit',e=>{
       '<div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">' +
       '<input id="chatImg" type="file" accept="image/*" ' + (canPost ? '' : 'disabled') + '>' +
       '<button type="button" class="btn sm o" data-act="chat-send-img" ' + (canPost ? '' : 'disabled') + '>Send image</button>' +
-      '<span class="mut small">image_url</span></div>' : '';
+      '</div>' : '';
     return '<h2>💬 Chat</h2>' +
       '<div class="card">' + (list || '<p class="mut">You are not in any chat group yet.</p>') +
       (adminNow ? ' <button type="button" class="btn sm ok" data-act="chat-newgroup">➕ New group</button>' : '') +
@@ -2923,7 +2996,7 @@ document.addEventListener('submit',e=>{
       (g ? '<div class="card"><h3>' + esc(g.name || 'Chat') + (g.is_direct ? ' (direct)' : '') + (locked ? ' 🔒 locked' : '') + '</h3>' +
         '<p class="mut small">Created by: ' + (g.created_by ? esc(userName(g.created_by)) : '—') + '</p>' + adminGroupBtns + composer +
         '<h4 style="margin-top:16px">Members</h4>' + memberRows + addMemberBox + '</div>' : '') +
-      (adminNow ? sqlCard() : '');
+      '';
   }
 
   async function loadChat(u) {

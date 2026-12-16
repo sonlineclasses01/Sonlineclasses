@@ -426,7 +426,7 @@ async function sbBoot(){
   if(AUTH.s)await authLoadUsers();
   if(await sbLoad()){
     if(AUTH.s&&me()&&isStaff(me()))await sbMigrateLegacy();
-    const u=me();if(u&&state.page==='home'){state.page='dashboard';state.tab=(TABS[u.role]||TABS.student)[0][0]}
+    const u=me();if(u&&state.page==='home'){state.page='dashboard';/* stay on the tab you were on — do not jump back to Overview */const _bSaved=loadDashState();if(_bSaved&&_bSaved.tab&&(TABS[u.role]||[]).some(t=>t[0]===_bSaved.tab)){state.tab=_bSaved.tab;if(_bSaved.child)state.child=_bSaved.child}else if(!state.tab||!(TABS[u.role]||[]).some(t=>t[0]===state.tab))state.tab=(TABS[u.role]||TABS.student)[0][0]}
     render();
   }
 }
@@ -771,6 +771,12 @@ function newsItem(n){
 const state={page:'home',tab:'overview',authMode:'login',child:null,cls:'Grade 1',
   dirCls:'all',calD:new Date(),selD:null,cur:null,edit:false};
 
+/* Remember which dashboard tab (and page) you are on. Clicking any button,
+   saving something, or reloading the page must keep you where you are —
+   never throw you back to Overview. render() saves the current tab. */
+function saveDashState(){try{localStorage.setItem('son_dash_state',JSON.stringify({page:state.page,tab:state.tab,child:state.child||null}))}catch(e){}}
+function loadDashState(){try{return JSON.parse(localStorage.getItem('son_dash_state'))||null}catch(e){return null}}
+
 /* =========================================================================
    NAV + RENDER
    ========================================================================= */
@@ -797,6 +803,7 @@ function render(){
   }catch(e){console.error(e);html='<div class="card"><p>Something went wrong rendering this page.</p></div>'}
 
   $('#app').innerHTML=html;
+  saveDashState(); /* remember this tab/page — never jump back to Overview */
 
   const rr=$('#regRole');if(rr)CH.regrole(rr);
   const ks=$('#kindSel');if(ks)CH.assignkind(ks);
@@ -809,7 +816,7 @@ function render(){
 }
 
 function go(p){
-  state.page=p;state.cur=null;state.edit=false;
+  state.page=p;state.cur=null;state.edit=false;/* state.tab is kept — clicking a button stays on the clicked dashboard section */
   render();
   window.scrollTo({top:0,behavior:'smooth'});
 }
@@ -1070,10 +1077,11 @@ function dashHTML(u){
     <div><h2>Hi ${esc((u.fullname||'').split(' ')[0])} 👋</h2>
       <p>${cap(u.role)}${u.role==='student'&&u.cls?' · '+esc(u.cls):''}</p></div>
     <span class="badge big">${icon} ${u.role==='admin'?'Administrator':cap(u.role)}</span>
+    <button type="button" class="btn sm o menu-switch-btn" data-act="menu-switch" role="switch" aria-checked="false" title="Switch the dashboard menu between top (horizontal) and side (vertical)">⇕ Vertical menu</button>
   </div>
   ${bdayHTML}
   <div class="tabs">
-    ${tabs.map(t=>{const lk=lockedOut&&t[0]!=='profile';return `<button class="tab ${state.tab===t[0]?'on':''}" ${lk?'style="opacity:.45;cursor:not-allowed" title="Complete your profile to unlock"':''} data-act="tab" data-tab="${t[0]}">${lk?'🔒':t[2]} ${t[1]}</button>`}).join('')}
+    ${tabs.map(t=>{const lk=lockedOut&&t[0]!=='profile';return `<button type="button" class="tab ${state.tab===t[0]?'on':''}" ${lk?'style="opacity:.45;cursor:not-allowed" title="Complete your profile to unlock"':''} data-act="tab" data-tab="${t[0]}">${lk?'🔒':t[2]} ${t[1]}</button>`}).join('')}
   </div>
   <div id="dashBody">${body}</div>`;
 }
@@ -2166,7 +2174,7 @@ A['view-profile']=el=>{
   const s=getUser(el.dataset.email);
   if(s)showModal(profileCard(s));
 };
-A['pick-child']=el=>{state.child=el.dataset.email;state.tab='overview';render()};
+A['pick-child']=el=>{state.child=el.dataset.email;/* stay on the current tab — do not jump back to Overview */render()};
 A.unlink=el=>{
   const u=me();
   updateUser(u.email,x=>{x.children=(x.children||[]).filter(e=>e!==el.dataset.email)});
@@ -2307,7 +2315,7 @@ F.login=async f=>{
   const u=me();
   if(!u){authSet(null);return toast('Your account profile was not found. Please register again.',true)}
   f.reset();
-  state.tab=(TABS[u.role]||TABS.student)[0][0];
+  const _svTab=loadDashState(),_myTabs=TABS[u.role]||TABS.student;state.tab=_svTab&&_myTabs.some(t=>t[0]===_svTab.tab)?_svTab.tab:_myTabs[0][0]; /* stay on your last tab */
   state.page='dashboard';
   render();
   toast('Welcome back, '+String(u.fullname||'').split(' ')[0]+'!');
@@ -2332,7 +2340,7 @@ F.register=async f=>{
   await authLoadUsers();await sbLoad(true);
   const u=me();
   if(!u)return toast('Account created. Please log in.');
-  state.tab=(TABS[u.role]||TABS.student)[0][0];
+  const _svTab=loadDashState(),_myTabs=TABS[u.role]||TABS.student;state.tab=_svTab&&_myTabs.some(t=>t[0]===_svTab.tab)?_svTab.tab:_myTabs[0][0]; /* stay on your last tab */
   state.page='dashboard';
   render();
   toast('Welcome to Sonline Classes! 🎉');
@@ -2578,7 +2586,7 @@ F.profile=async f=>{
   });
   state.edit=false;
   const done=profileDone(me());
-  if(done&&state.tab==='profile'&&!u.profile)state.tab='overview';
+  /* stay on Profile after saving — do not jump back to Overview */
   toast(done?'Profile saved. Everything is unlocked.':'Profile saved, but some required fields are still empty.',!done);
   render();
 };
@@ -2621,74 +2629,199 @@ document.addEventListener('submit',e=>{
 });
 
 
-/* ===== SONLINE: live video (JaaS), chat, side menu ===== */
+/* ===== SONLINE: live video (JaaS), chat, side menu =====
+   Updated in this same file: the SQL items below now have buttons/UI here.
+   1 chat_admins / is_chat_admin()  2 chat_groups(chat_members,chat_messages)
+   3 live_classes + live_class_students seats  4 can_post() lock/mute rules
+   5 RLS policies are enforced by Supabase; this page sends sender_id/
+   created_by and shows lock/mute state. 6 realtime publication note in SQL card. */
 (function(){
   const JAAS_FN = () => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/functions/v1/jaas-token';
   const REST = p => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/rest/v1/' + p;
-  const LIVE = { classes: [], loaded: false, current: null };
-  const CHAT = { groups: [], msgs: [], gid: null, loaded: false, timer: null };
+  const LIVE = { classes: [], seats: [], loaded: false, current: null };
+  const CHAT = { groups: [], msgs: [], members: [], gid: null, loaded: false, timer: null, admin: null };
+  const myUid = () => AUTH.s && AUTH.s.uid ? AUTH.s.uid : null;
+  const userById = id => (typeof users === 'function' ? users() : []).find(x => String(x.id) === String(id));
+  const userName = id => { const x = userById(id); return x ? (x.fullname || x.email || 'User') : 'User'; };
+  const studentUsers = () => (typeof users === 'function' ? users() : []).filter(x => x.role === 'student' && x.id);
+  const allUsers = () => (typeof users === 'function' ? users() : []).filter(x => x.id);
+  async function rest(method, path, body, prefer) {
+    await authFresh();
+    const h = sbHeaders(prefer ? { Prefer: prefer } : {});
+    const r = await fetch(REST(path), { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!r.ok) { let m = 'Request failed (' + r.status + ')'; try { const j = await r.json(); m = (j && (j.message || j.hint)) || m; } catch (e) {} throw new Error(m); }
+    const t = await r.text(); return t ? JSON.parse(t) : null;
+  }
+  async function restGet(path) { try { return await rest('GET', path); } catch (e) { return []; } }
+  /* SQL section 1+4: is_chat_admin() — check chat_admins for my own row
+     (policy "admin sees admins": user_id = auth.uid()). Fall back to the
+     app admin role / main-admin email only if that check cannot run. */
+  async function checkChatAdmin(u) {
+    const uid = myUid();
+    if (uid) {
+      try {
+        const rows = await restGet('chat_admins?select=user_id&user_id=eq.' + encodeURIComponent(uid));
+        if (Array.isArray(rows)) return rows.length > 0;
+      } catch (e) {}
+    }
+    return !!(u && (u.role === 'admin' || (cfg.mainAdminEmail && String(u.email || '').toLowerCase() === String(cfg.mainAdminEmail).toLowerCase())));
+  }
+  const isChatAdmin = u => CHAT.admin === null ? (u && u.role === 'admin') : CHAT.admin;
 
-  /* ---------- 1. tabs: add Chat after Overview for every role ---------- */
+  const SQL_TEXT = [
+'-- 1. Admin list',
+'create table if not exists chat_admins (user_id uuid primary key references auth.users(id) on delete cascade);',
+"insert into chat_admins (user_id) select id from auth.users where email = 'sonlineclasses01@gmail.com' on conflict do nothing;",
+'',
+'-- 2. Chat tables',
+'create table chat_groups (id uuid primary key default gen_random_uuid(), name text,',
+'  is_direct boolean default false, is_locked boolean default false,',
+'  created_by uuid default auth.uid(), created_at timestamptz default now());',
+'create table chat_members (group_id uuid references chat_groups(id) on delete cascade,',
+'  user_id uuid references auth.users(id) on delete cascade, is_muted boolean default false,',
+'  primary key (group_id, user_id));',
+'create table chat_messages (id uuid primary key default gen_random_uuid(),',
+'  group_id uuid references chat_groups(id) on delete cascade, sender_id uuid default auth.uid(),',
+'  body text, image_url text, created_at timestamptz default now());',
+'',
+'-- 3. Live class tables',
+'create table live_classes (id uuid primary key default gen_random_uuid(), title text not null,',
+"  room_name text unique not null default ('sonline-' || replace(gen_random_uuid()::text,'-','')),",
+'  starts_at timestamptz, duration_minutes int default 60, created_by uuid default auth.uid(), created_at timestamptz default now());',
+'create table live_class_students (class_id uuid references live_classes(id) on delete cascade,',
+'  user_id uuid references auth.users(id) on delete cascade, primary key (class_id, user_id));',
+'',
+'-- 4. Helper checks: is_chat_admin(), is_group_member(gid), can_post(gid)',
+'-- can_post = admin OR (member AND not is_muted AND group not locked)',
+'',
+'-- 5. Security rules (RLS): admin sees admins; see own groups; admin manages groups;',
+'-- see own membership; admin manages members; read group messages; send messages (can_post);',
+'-- admin deletes messages; see my classes; admin manages classes; see my class seats; admin manages seats.',
+'',
+'-- 6. Live updates for chat',
+'alter publication supabase_realtime add table chat_messages;',
+'-- This page also refreshes chat every 4 seconds, so new messages appear live.'
+  ].join('\n');
+  function sqlCard() {
+    return '<div class="card"><h3>🗄️ SQL instructions used by this page</h3>' +
+      '<p class="mut small">Run section 1–6 once in Supabase SQL Editor. The buttons on this page use exactly these tables.</p>' +
+      '<details><summary>Show the SQL</summary><pre style="white-space:pre-wrap;overflow:auto;max-height:320px">' + esc(SQL_TEXT) + '</pre></details></div>';
+  }
+
+  /* ---------- tabs: add Chat after live ---------- */
   ['student','teacher','admin','parent'].forEach(role => {
     const list = TABS[role]; if (!list) return;
     if (list.some(t => t[0] === 'chat')) return;
-    if (role === 'parent') return; // parents do not chat
+    if (role === 'parent') return;
     const at = Math.max(1, list.findIndex(t => t[0] === 'live'));
     list.splice(at + 1, 0, ['chat', 'Chat', '💬']);
   });
   VIEWS.chat = u => chatHTML(u);
 
-  /* ---------- 2. VIDEO inside My Live ---------- */
+  /* ---------- LIVE CLASSES (SQL section 3) ---------- */
   const oldLive = VIEWS.live;
   VIEWS.live = u => {
-    if (u.role === 'parent') return oldLive(u);
+    if (u.role === 'parent' && !oldLive) return '<div class="card"><p class="mut">No live classes.</p></div>';
     if (!LIVE.loaded) {
       loadClasses().then(() => { if (state.tab === 'live') render(); });
-      return '<div class="card"><p class="mut">Loading live classes…</p></div>' + oldLive(u);
+      return '<div class="card"><p class="mut">Loading live classes…</p></div>' + (oldLive ? oldLive(u) : '');
     }
-    const isAdmin = u.role === 'admin';
-    const rows = LIVE.classes.map(c => `
-      <div class="rowline">
-        <div><b>${esc(c.title)}</b>
-          <div class="mut small">${c.starts_at ? fmtDT(new Date(c.starts_at).getTime()) : 'Anytime'} · ${c.duration_minutes || 60} min</div></div>
-        <button class="btn sm ok" data-act="jaas-join" data-id="${c.id}">▶ Join</button>
-      </div>`).join('') || '<p class="mut">No live class has been set up for you yet.</p>';
-    return `
-      <div class="card"><h3>🎥 Live video classes</h3>${rows}
-        <p class="mut small" style="margin-top:8px">The teacher lets you in from the waiting room.</p></div>
-      <div id="jaasBox"></div>
-      ${isAdmin ? adminClassForm() : ''}
-      ${oldLive(u)}`;
+    const adminNow = isChatAdmin(u) || u.role === 'admin';
+    const myId = myUid();
+    const rows = LIVE.classes.map(c => {
+      const seats = LIVE.seats.filter(s => String(s.class_id) === String(c.id));
+      const mine = myId && seats.some(s => String(s.user_id) === String(myId));
+      const seatNames = seats.map(s => esc(userName(s.user_id))).join(', ') || 'No students added yet';
+      const seatBtns = adminNow ? seats.map(s =>
+        ' <span class="mut small">' + esc(userName(s.user_id)) + '</span> <button type="button" class="btn sm r" data-act="lc-seat-del" data-id="' + c.id + '" data-user="' + s.user_id + '">Remove seat</button>').join('') : '';
+      const addBox = adminNow ? '<div style="margin-top:8px"><select id="seatSel-' + c.id + '">' +
+        studentUsers().map(st => '<option value="' + esc(st.id) + '">' + esc(st.fullname || st.email) + (st.cls ? ' · ' + esc(st.cls) : '') + '</option>').join('') +
+        '</select> <button type="button" class="btn sm ok" data-act="lc-seat-add" data-id="' + c.id + '">➕ Add student seat</button></div>' : '';
+      const adminBtns = adminNow ? '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button type="button" class="btn sm o" data-act="lc-edit" data-id="' + c.id + '">✏️ Edit class</button>' +
+        '<button type="button" class="btn sm r" data-act="lc-delete" data-id="' + c.id + '">🗑 Delete class</button></div>' : '';
+      return '<div class="rowline"><div><b>' + esc(c.title) + '</b>' + (mine ? ' <span class="badge">✓ You are added</span>' : '') +
+        '<div class="mut small">' + (c.starts_at ? fmtDT(new Date(c.starts_at).getTime()) : 'Anytime') + ' · ' + (c.duration_minutes || 60) + ' min' +
+        (c.room_name ? ' · Room: ' + esc(c.room_name) : '') + '</div>' +
+        '<div class="mut small">🎓 Seats (' + seats.length + '): ' + seatNames + seatBtns + '</div>' + addBox + adminBtns + '</div>' +
+        '<button type="button" class="btn sm ok" data-act="jaas-join" data-id="' + c.id + '">▶ Join</button></div>';
+    }).join('') || '<p class="mut">No live class has been set up for you yet.</p>';
+    return '<div class="card"><h3>🎥 Live video classes</h3>' + rows +
+      '<p class="mut small" style="margin-top:8px">The teacher lets you in from the waiting room.</p></div>' +
+      '<div id="jaasBox"></div>' +
+      (adminNow ? adminClassForm() : '') +
+      (oldLive ? oldLive(u) : '');
   };
 
   function adminClassForm() {
-    return `<div class="card"><h3>➕ New live class</h3>
-      <input id="lcTitle" placeholder="Class title, e.g. Grade 9 Maths" style="width:100%;margin:6px 0">
-      <input id="lcWhen" type="datetime-local" style="width:100%;margin:6px 0">
-      <p class="mut small">Students are added to a class in the Supabase table live_class_students.</p>
-      <button class="btn sm" data-act="jaas-create">Create class</button></div>`;
+    return '<div class="card"><h3>➕ New live class</h3>' +
+      '<input id="lcTitle" placeholder="Class title, e.g. Grade 9 Maths" style="width:100%;margin:6px 0">' +
+      '<input id="lcWhen" type="datetime-local" style="width:100%;margin:6px 0">' +
+      '<label class="mut small">Duration (minutes) <input id="lcDur" type="number" min="5" step="5" value="60" style="width:90px;margin:6px 0"></label>' +
+      '<p class="mut small">After creating, use “Add student seat” on the class to add students (table live_class_students).</p>' +
+      '<button type="button" class="btn sm" data-act="jaas-create">Create class</button></div>' + sqlCard();
   }
 
   async function loadClasses() {
     try {
-      await authFresh();
-      const r = await fetch(REST('live_classes?select=*&order=starts_at.asc'), { headers: sbHeaders() });
-      LIVE.classes = r.ok ? await r.json() : [];
-    } catch (e) { LIVE.classes = []; }
+      const [cls, seats] = await Promise.all([
+        restGet('live_classes?select=*&order=starts_at.asc'),
+        restGet('live_class_students?select=*')
+      ]);
+      LIVE.classes = Array.isArray(cls) ? cls : [];
+      LIVE.seats = Array.isArray(seats) ? seats : [];
+    } catch (e) { LIVE.classes = []; LIVE.seats = []; }
     LIVE.loaded = true;
   }
 
   A['jaas-create'] = async () => {
     const title = ($('#lcTitle') || {}).value || '';
     const when = ($('#lcWhen') || {}).value || '';
+    const dur = parseInt(($('#lcDur') || {}).value || '60', 10);
     if (!title.trim()) return toast('Type a class title first.', true);
     try {
-      await authFresh();
-      const body = { title: title.trim() };
+      const body = { title: title.trim(), duration_minutes: isNaN(dur) ? 60 : dur };
       if (when) body.starts_at = new Date(when).toISOString();
-      const r = await fetch(REST('live_classes'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=minimal' }), body: JSON.stringify(body) });
-      if (!r.ok) throw new Error('Could not create (' + r.status + ')');
-      LIVE.loaded = false; toast('Class created.'); render();
+      if (myUid()) body.created_by = myUid();
+      await rest('POST', 'live_classes', body, 'return=minimal');
+      LIVE.loaded = false; toast('Class created. Now add student seats on the class.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['lc-edit'] = async el => {
+    const c = LIVE.classes.find(x => String(x.id) === String(el.dataset.id)); if (!c) return;
+    const title = prompt('Class title?', c.title || ''); if (title === null) return;
+    const when = prompt('Start date/time (leave empty for anytime)?', c.starts_at ? String(c.starts_at).slice(0, 16) : ''); if (when === null) return;
+    const dur = prompt('Duration in minutes?', String(c.duration_minutes || 60)); if (dur === null) return;
+    try {
+      const body = { title: title.trim() || c.title, duration_minutes: parseInt(dur, 10) || 60 };
+      body.starts_at = when.trim() ? new Date(when.trim()).toISOString() : null;
+      await rest('PATCH', 'live_classes?id=eq.' + encodeURIComponent(c.id), body, 'return=minimal');
+      LIVE.loaded = false; toast('Class updated.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['lc-delete'] = async el => {
+    if (!confirm('Delete this live class? Its seats will also be removed.')) return;
+    try {
+      await rest('DELETE', 'live_classes?id=eq.' + encodeURIComponent(el.dataset.id), undefined, 'return=minimal');
+      LIVE.loaded = false; toast('Class deleted.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['lc-seat-add'] = async el => {
+    const sel = document.getElementById('seatSel-' + el.dataset.id);
+    const uid2 = sel && sel.value; if (!uid2) return toast('Choose a student first.', true);
+    try {
+      await rest('POST', 'live_class_students', { class_id: el.dataset.id, user_id: uid2 }, 'return=minimal');
+      LIVE.loaded = false; toast('Student seat added.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['lc-seat-del'] = async el => {
+    try {
+      await rest('DELETE', 'live_class_students?class_id=eq.' + encodeURIComponent(el.dataset.id) + '&user_id=eq.' + encodeURIComponent(el.dataset.user), undefined, 'return=minimal');
+      LIVE.loaded = false; toast('Seat removed.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -2710,21 +2843,16 @@ document.addEventListener('submit',e=>{
     box.innerHTML = '<div class="card"><p class="mut">Opening the class…</p></div>';
     try {
       await authFresh();
-      const r = await fetch(JAAS_FN(), {
-        method: 'POST', headers: sbHeaders(),
-        body: JSON.stringify({ classId: el.dataset.id })
-      });
+      const r = await fetch(JAAS_FN(), { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ classId: el.dataset.id }) });
       const j = await r.json();
       if (!r.ok || !j.token) throw new Error(j.error || 'Could not join.');
       await loadJaasApi(j.appId);
       box.innerHTML = '<div class="card"><h3>' + esc(j.title) + '</h3>' +
         '<div id="jaasMount" style="height:70vh;min-height:420px"></div>' +
-        '<button class="btn sm r" data-act="jaas-leave" style="margin-top:10px">Leave class</button></div>';
+        '<button type="button" class="btn sm r" data-act="jaas-leave" style="margin-top:10px">Leave class</button></div>';
       LIVE.current = new JitsiMeetExternalAPI('8x8.vc', {
-        roomName: j.appId + '/' + j.roomName,
-        jwt: j.token,
-        parentNode: $('#jaasMount'),
-        width: '100%', height: '100%'
+        roomName: j.appId + '/' + j.roomName, jwt: j.token,
+        parentNode: $('#jaasMount'), width: '100%', height: '100%'
       });
       box.scrollIntoView({ behavior: 'smooth' });
     } catch (e) { box.innerHTML = ''; toast(e.message, true); }
@@ -2736,76 +2864,214 @@ document.addEventListener('submit',e=>{
     const box = $('#jaasBox'); if (box) box.innerHTML = '';
   };
 
-  /* ---------- 3. CHAT ---------- */
+  /* ---------- CHAT (SQL sections 1,2,4,5,6) ---------- */
   function chatHTML(u) {
     if (!CHAT.loaded) {
-      loadChat().then(() => { if (state.tab === 'chat') render(); });
+      loadChat(u).then(() => { if (state.tab === 'chat') render(); });
       return '<h2>💬 Chat</h2><div class="card"><p class="mut">Loading chat…</p></div>';
     }
-    const isAdmin = u.role === 'admin';
-    const g = CHAT.groups.find(x => x.id === CHAT.gid) || CHAT.groups[0];
+    const adminNow = isChatAdmin(u);
+    const g = CHAT.groups.find(x => String(x.id) === String(CHAT.gid)) || CHAT.groups[0];
     if (g) CHAT.gid = g.id;
-    const list = CHAT.groups.map(x => `<button class="btn sm ${x.id === CHAT.gid ? '' : 'o'}" data-act="chat-pick" data-id="${x.id}">${esc(x.name || 'Chat')}</button>`).join(' ');
-    const myId = AUTH.s && AUTH.s.uid;
-    const msgs = CHAT.msgs.filter(m => m.group_id === CHAT.gid).map(m => `
-      <div style="margin:6px 0;text-align:${m.sender_id === myId ? 'right' : 'left'}">
-        <span style="display:inline-block;max-width:80%;padding:8px 12px;border-radius:14px;background:${m.sender_id === myId ? '#ede9fe' : '#f1f5f9'}">${esc(m.body || '')}</span>
-      </div>`).join('') || '<p class="mut">No messages yet.</p>';
-    return `<h2>💬 Chat</h2>
-      <div class="card">${list || '<p class="mut">You are not in any chat group yet.</p>'}
-        ${isAdmin ? '<button class="btn sm ok" data-act="chat-newgroup">➕ New group</button>' : ''}</div>
-      ${g ? `<div class="card"><h3>${esc(g.name || 'Chat')}${g.is_locked ? ' 🔒' : ''}</h3>
-        <div id="chatLog" style="max-height:50vh;overflow:auto;padding:4px">${msgs}</div>
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <input id="chatInput" placeholder="Type a message…" style="flex:1">
-          <button class="btn" data-act="chat-send">Send</button></div></div>` : ''}`;
+    const list = CHAT.groups.map(x => '<button type="button" class="btn sm ' + (String(x.id) === String(CHAT.gid) ? '' : 'o') + '" data-act="chat-pick" data-id="' + x.id + '">' + esc(x.name || 'Chat') + (x.is_direct ? ' (direct)' : '') + (x.is_locked ? ' 🔒' : '') + '</button>').join(' ');
+    const myId = myUid();
+    const memberIds = CHAT.members.map(m => String(m.user_id));
+    const others = allUsers().filter(x => !memberIds.includes(String(x.id)) && String(x.id) !== String(myId));
+    const memberRows = CHAT.members.map(m => {
+      const nm = esc(userName(m.user_id));
+      const btns = adminNow ? ' <button type="button" class="btn sm o" data-act="chat-mute" data-id="' + g.id + '" data-user="' + m.user_id + '">' + (m.is_muted ? 'Unmute' : 'Mute') + '</button>' +
+        ' <button type="button" class="btn sm r" data-act="chat-member-del" data-id="' + g.id + '" data-user="' + m.user_id + '">Remove</button>' : '';
+      return '<div class="rowline"><div><b>' + nm + '</b>' + (m.is_muted ? ' <span class="badge">muted</span>' : '') + '</div><div>' + btns + '</div></div>';
+    }).join('') || '<p class="mut small">No members loaded yet.</p>';
+    const addMemberBox = adminNow && g ? '<div style="margin-top:8px"><select id="memberSel">' +
+      others.map(x => '<option value="' + esc(x.id) + '">' + esc(x.fullname || x.email) + '</option>').join('') +
+      '</select> <button type="button" class="btn sm ok" data-act="chat-member-add" data-id="' + g.id + '">➕ Add member</button></div>' : '';
+    const adminGroupBtns = adminNow && g ? '<div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn sm o" data-act="chat-rename" data-id="' + g.id + '">✏️ Rename group</button>' +
+      '<button type="button" class="btn sm o" data-act="chat-lock" data-id="' + g.id + '">' + (g.is_locked ? '🔓 Unlock group' : '🔒 Lock group') + '</button>' +
+      '<button type="button" class="btn sm r" data-act="chat-group-del" data-id="' + g.id + '">🗑 Delete group</button></div>' : '';
+    /* can_post(gid): admin OR (member AND not muted AND group not locked) */
+    const myMember = CHAT.members.find(m => String(m.user_id) === String(myId));
+    const locked = !!(g && g.is_locked);
+    const muted = !!(myMember && myMember.is_muted);
+    const canPost = !!g && (adminNow || (myMember && !muted && !locked));
+    const whyNot = !g ? '' : locked && !adminNow ? '🔒 This chat is locked by the admin. You can read, but not post.' :
+      muted && !adminNow ? 'You are muted in this chat, so you cannot post right now.' :
+      !myMember && !adminNow ? 'You are not a member of this group yet.' : '';
+    const msgs = CHAT.msgs.filter(m => String(m.group_id) === String(CHAT.gid)).map(m => {
+      const mine = String(m.sender_id) === String(myId);
+      const img = m.image_url ? '<div style="margin-top:6px"><img src="' + esc(m.image_url) + '" alt="chat image" style="max-width:100%;border-radius:10px"></div>' : '';
+      const del = adminNow ? '<div style="margin-top:4px"><button type="button" class="btn sm r" data-act="chat-msg-del" data-id="' + m.id + '">🗑 Delete message</button></div>' : '';
+      return '<div style="margin:6px 0;text-align:' + (mine ? 'right' : 'left') + '">' +
+        '<span style="display:inline-block;max-width:80%;padding:8px 12px;border-radius:14px;background:' + (mine ? '#ede9fe' : '#f1f5f9') + '">' +
+        '<div class="mut small"><b>' + esc(userName(m.sender_id)) + '</b>' + (m.created_at ? ' · ' + fmtDT(new Date(m.created_at).getTime()) : '') + '</div>' +
+        (m.body ? '<div>' + esc(m.body) + '</div>' : '') + img + del + '</span></div>';
+    }).join('') || '<p class="mut">No messages yet.</p>';
+    const composer = g ? '<div id="chatLog" style="max-height:50vh;overflow:auto;padding:4px">' + msgs + '</div>' +
+      (whyNot ? '<p class="mut small" style="margin-top:8px">' + esc(whyNot) + '</p>' : '') +
+      '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">' +
+      '<input id="chatInput" placeholder="Type a message…" style="flex:1;min-width:160px" ' + (canPost ? '' : 'disabled') + '>' +
+      '<button type="button" class="btn" data-act="chat-send" ' + (canPost ? '' : 'disabled') + '>Send</button></div>' +
+      '<div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">' +
+      '<input id="chatImg" type="file" accept="image/*" ' + (canPost ? '' : 'disabled') + '>' +
+      '<button type="button" class="btn sm o" data-act="chat-send-img" ' + (canPost ? '' : 'disabled') + '>Send image</button>' +
+      '<span class="mut small">image_url</span></div>' : '';
+    return '<h2>💬 Chat</h2>' +
+      '<div class="card">' + (list || '<p class="mut">You are not in any chat group yet.</p>') +
+      (adminNow ? ' <button type="button" class="btn sm ok" data-act="chat-newgroup">➕ New group</button>' : '') +
+      ' <button type="button" class="btn sm o" data-act="chat-newdirect">✉️ New direct chat</button></div>' +
+      (g ? '<div class="card"><h3>' + esc(g.name || 'Chat') + (g.is_direct ? ' (direct)' : '') + (locked ? ' 🔒 locked' : '') + '</h3>' +
+        '<p class="mut small">Created by: ' + (g.created_by ? esc(userName(g.created_by)) : '—') + '</p>' + adminGroupBtns + composer +
+        '<h4 style="margin-top:16px">Members</h4>' + memberRows + addMemberBox + '</div>' : '') +
+      (adminNow ? sqlCard() : '');
   }
 
-  async function loadChat() {
+  async function loadChat(u) {
     try {
-      await authFresh();
-      const g = await fetch(REST('chat_groups?select=*&order=created_at.asc'), { headers: sbHeaders() });
-      CHAT.groups = g.ok ? await g.json() : [];
+      CHAT.admin = await checkChatAdmin(u || me());
+      const groups = await restGet('chat_groups?select=*&order=created_at.asc');
+      CHAT.groups = Array.isArray(groups) ? groups : [];
       if (!CHAT.gid && CHAT.groups[0]) CHAT.gid = CHAT.groups[0].id;
       await loadMsgs();
+      await loadMembers();
     } catch (e) { CHAT.groups = []; }
     CHAT.loaded = true;
     clearInterval(CHAT.timer);
     CHAT.timer = setInterval(async () => {
       if (state.tab !== 'chat' || document.hidden) return;
-      const before = CHAT.msgs.length;
+      const before = CHAT.msgs.length + ':' + (CHAT.msgs[CHAT.msgs.length - 1] || {}).id;
       await loadMsgs();
-      if (CHAT.msgs.length !== before) { render(); scrollChat(); }
+      const after = CHAT.msgs.length + ':' + (CHAT.msgs[CHAT.msgs.length - 1] || {}).id;
+      if (after !== before) { render(); scrollChat(); }
     }, 4000);
+  }
+
+  async function loadMembers() {
+    if (!CHAT.gid) { CHAT.members = []; return; }
+    const rows = await restGet('chat_members?select=*&group_id=eq.' + encodeURIComponent(CHAT.gid));
+    CHAT.members = Array.isArray(rows) ? rows : [];
   }
 
   async function loadMsgs() {
     if (!CHAT.gid) { CHAT.msgs = []; return; }
-    const r = await fetch(REST('chat_messages?select=*&group_id=eq.' + encodeURIComponent(CHAT.gid) + '&order=created_at.asc&limit=300'), { headers: sbHeaders() });
-    CHAT.msgs = r.ok ? await r.json() : [];
+    const rows = await restGet('chat_messages?select=*&group_id=eq.' + encodeURIComponent(CHAT.gid) + '&order=created_at.asc&limit=300');
+    CHAT.msgs = Array.isArray(rows) ? rows : [];
   }
   const scrollChat = () => { const l = $('#chatLog'); if (l) l.scrollTop = l.scrollHeight; };
+  async function refreshChat() { CHAT.loaded = false; CHAT.admin = null; render(); }
 
-  A['chat-pick'] = async el => { CHAT.gid = el.dataset.id; await loadMsgs(); render(); scrollChat(); };
+  A['chat-pick'] = async el => { CHAT.gid = el.dataset.id; await loadMsgs(); await loadMembers(); render(); scrollChat(); };
 
   A['chat-send'] = async () => {
     const inp = $('#chatInput'); const body = inp && inp.value.trim();
     if (!body || !CHAT.gid) return;
     try {
-      await authFresh();
-      const r = await fetch(REST('chat_messages'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=minimal' }), body: JSON.stringify({ group_id: CHAT.gid, body }) });
-      if (!r.ok) throw new Error('Message not sent. You may be muted or the chat is locked.');
+      const payload = { group_id: CHAT.gid, body };
+      if (myUid()) payload.sender_id = myUid();
+      await rest('POST', 'chat_messages', payload, 'return=minimal');
       inp.value = ''; await loadMsgs(); render(); scrollChat();
+    } catch (e) { toast(e.message + ' — you may be muted or the chat is locked.', true); }
+  };
+
+  A['chat-send-img'] = async () => {
+    const f = $('#chatImg'); const file = f && f.files && f.files[0];
+    if (!file || !CHAT.gid) return toast('Choose an image first.', true);
+    try {
+      const metas = await saveFiles(f.files, true);
+      if (!metas || !metas[0] || !metas[0].path) return toast('Image upload failed.', true);
+      const payload = { group_id: CHAT.gid, body: (($('#chatInput') || {}).value || '').trim(), image_url: stPublic(metas[0].path) };
+      if (myUid()) payload.sender_id = myUid();
+      await rest('POST', 'chat_messages', payload, 'return=minimal');
+      await loadMsgs(); render(); scrollChat();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-msg-del'] = async el => {
+    if (!confirm('Delete this message?')) return;
+    try {
+      await rest('DELETE', 'chat_messages?id=eq.' + encodeURIComponent(el.dataset.id), undefined, 'return=minimal');
+      await loadMsgs(); toast('Message deleted.'); render(); scrollChat();
     } catch (e) { toast(e.message, true); }
   };
 
   A['chat-newgroup'] = async () => {
     const name = prompt('Name of the new chat group?'); if (!name) return;
     try {
-      await authFresh();
-      const r = await fetch(REST('chat_groups'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=representation' }), body: JSON.stringify({ name: name.trim() }) });
-      if (!r.ok) throw new Error('Could not create the group.');
-      CHAT.loaded = false; toast('Group created. Add members in Supabase, table chat_members.'); render();
+      const payload = { name: name.trim(), is_direct: false, is_locked: false };
+      if (myUid()) payload.created_by = myUid();
+      const rows = await rest('POST', 'chat_groups', payload, 'return=representation');
+      if (Array.isArray(rows) && rows[0]) CHAT.gid = rows[0].id;
+      CHAT.loaded = false; toast('Group created. Use “Add member” above to add people.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-newdirect'] = async () => {
+    const pool = allUsers().filter(x => String(x.id) !== String(myUid()));
+    if (!pool.length) return toast('No other users yet to start a direct chat with.', true);
+    const em = prompt('Direct chat with whom? Type their email:\n' + pool.map(x => x.email).join('\n'));
+    if (!em) return;
+    const other = pool.find(x => String(x.email || '').toLowerCase() === em.trim().toLowerCase());
+    if (!other) return toast('That user was not found.', true);
+    try {
+      const payload = { name: other.fullname || other.email, is_direct: true, is_locked: false };
+      if (myUid()) payload.created_by = myUid();
+      const rows = await rest('POST', 'chat_groups', payload, 'return=representation');
+      const gid = rows && rows[0] && rows[0].id;
+      if (!gid) throw new Error('Could not create the direct chat.');
+      const members = [{ group_id: gid, user_id: other.id }];
+      if (myUid()) members.push({ group_id: gid, user_id: myUid() });
+      await rest('POST', 'chat_members', members, 'return=minimal');
+      CHAT.gid = gid; CHAT.loaded = false; toast('Direct chat started.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-rename'] = async el => {
+    const g = CHAT.groups.find(x => String(x.id) === String(el.dataset.id));
+    const name = prompt('New group name?', g ? (g.name || '') : ''); if (!name || !name.trim()) return;
+    try {
+      await rest('PATCH', 'chat_groups?id=eq.' + encodeURIComponent(el.dataset.id), { name: name.trim() }, 'return=minimal');
+      CHAT.loaded = false; toast('Group renamed.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-lock'] = async el => {
+    const g = CHAT.groups.find(x => String(x.id) === String(el.dataset.id)); if (!g) return;
+    try {
+      await rest('PATCH', 'chat_groups?id=eq.' + encodeURIComponent(el.dataset.id), { is_locked: !g.is_locked }, 'return=minimal');
+      CHAT.loaded = false; toast(g.is_locked ? 'Group unlocked.' : 'Group locked. Members can read but not post.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-group-del'] = async el => {
+    if (!confirm('Delete this group and all its messages?')) return;
+    try {
+      await rest('DELETE', 'chat_groups?id=eq.' + encodeURIComponent(el.dataset.id), undefined, 'return=minimal');
+      CHAT.gid = null; CHAT.loaded = false; toast('Group deleted.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-member-add'] = async el => {
+    const sel = $('#memberSel'); const uid2 = sel && sel.value;
+    if (!uid2) return toast('Choose a person first.', true);
+    try {
+      await rest('POST', 'chat_members', { group_id: el.dataset.id, user_id: uid2 }, 'return=minimal');
+      await loadMembers(); toast('Member added.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-member-del'] = async el => {
+    if (!confirm('Remove this member from the group?')) return;
+    try {
+      await rest('DELETE', 'chat_members?group_id=eq.' + encodeURIComponent(el.dataset.id) + '&user_id=eq.' + encodeURIComponent(el.dataset.user), undefined, 'return=minimal');
+      await loadMembers(); toast('Member removed.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-mute'] = async el => {
+    const m = CHAT.members.find(x => String(x.user_id) === String(el.dataset.user)); if (!m) return;
+    try {
+      await rest('PATCH', 'chat_members?group_id=eq.' + encodeURIComponent(el.dataset.id) + '&user_id=eq.' + encodeURIComponent(el.dataset.user), { is_muted: !m.is_muted }, 'return=minimal');
+      await loadMembers(); toast(m.is_muted ? 'Member unmuted.' : 'Member muted.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -2813,32 +3079,55 @@ document.addEventListener('submit',e=>{
     if (e.key === 'Enter' && e.target && e.target.id === 'chatInput') A['chat-send']();
   });
 
-  /* ---------- 4. SIDE MENU switch ---------- */
+  /* ---------- SIDE MENU / TOP MENU switch (vertical <-> horizontal) ---------- */
   const css = document.createElement('style');
-  css.textContent = `
-    body.side-menu .tabs{flex-direction:column;overflow:visible;position:sticky;top:10px;align-self:flex-start;width:210px;padding:8px}
-    body.side-menu .tab{text-align:left;border-radius:14px}
-    body.side-menu #dashBody{min-width:0;flex:1}
-    body.side-menu .dash-flex{display:flex;gap:16px;align-items:flex-start}
-    @media (max-width:760px){ body.side-menu .dash-flex{display:block} body.side-menu .tabs{flex-direction:row;overflow-x:auto;width:auto;position:static} body.side-menu .tab{border-radius:40px} }
-    #menuSwitch{position:fixed;right:12px;bottom:12px;z-index:50;border:0;border-radius:40px;padding:10px 14px;background:#7c3aed;color:#fff;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}
-  `;
+  css.textContent = [
+    'body.side-menu .tabs{flex-direction:column;overflow:visible;position:sticky;top:10px;align-self:flex-start;width:210px;padding:8px}',
+    'body.side-menu .tab{text-align:left;border-radius:14px}',
+    'body.side-menu #dashBody{min-width:0;flex:1}',
+    'body.side-menu .dash-flex{display:flex;gap:16px;align-items:flex-start}',
+    '.banner{flex-wrap:wrap;gap:10px}',
+    '.menu-switch-btn{white-space:nowrap}',
+    '@media (max-width:760px){body.side-menu .dash-flex{display:block} body.side-menu .tabs{flex-direction:row;overflow-x:auto;width:auto;position:static} body.side-menu .tab{border-radius:40px}}',
+    '#menuSwitch{position:fixed;right:12px;bottom:12px;z-index:50;border:0;border-radius:40px;padding:10px 14px;background:#7c3aed;color:#fff;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}'
+  ].join('\n');
   document.head.appendChild(css);
 
-  const applyMenu = () => {
-    const side = localStorage.getItem('son_sidemenu') === '1';
+  function isSideMenu() { try { return localStorage.getItem('son_sidemenu') === '1'; } catch (e) { return false; } }
+  function syncMenuSwitches() {
+    const side = isSideMenu();
     document.body.classList.toggle('side-menu', side);
-    const btn = $('#menuSwitch'); if (btn) btn.textContent = side ? '⬆ Top menu' : '⬅ Side menu';
-    const tabs = document.querySelector('.tabs'), body = $('#dashBody');
-    if (tabs && body && !tabs.parentNode.classList.contains('dash-flex')) {
+    const fixed = document.getElementById('menuSwitch');
+    if (fixed) {
+      fixed.textContent = side ? '\u21d4 Horizontal menu' : '\u21d5 Vertical menu';
+      fixed.setAttribute('aria-checked', side ? 'true' : 'false');
+      fixed.title = side ? 'Menu is vertical (side). Click for horizontal top menu.' : 'Menu is horizontal (top). Click for vertical side menu.';
+    }
+    document.querySelectorAll('[data-act="menu-switch"]').forEach(b => {
+      b.textContent = side ? '\u21d4 Horizontal menu' : '\u21d5 Vertical menu';
+      b.setAttribute('aria-checked', side ? 'true' : 'false');
+    });
+  }
+  function applyMenu() {
+    syncMenuSwitches();
+    const tabs = document.querySelector('.tabs'), body = document.getElementById('dashBody');
+    if (tabs && body && tabs.parentNode && !tabs.parentNode.classList.contains('dash-flex')) {
       const wrap = document.createElement('div'); wrap.className = 'dash-flex';
       tabs.parentNode.insertBefore(wrap, tabs); wrap.appendChild(tabs); wrap.appendChild(body);
     }
-  };
+  }
+  function toggleMenu() {
+    try { localStorage.setItem('son_sidemenu', isSideMenu() ? '0' : '1'); } catch (e) {}
+    applyMenu();
+    toast(isSideMenu() ? 'Dashboard menu is now vertical (side menu).' : 'Dashboard menu is now horizontal (top menu).');
+  }
+  window.toggleMenu = toggleMenu;
+  A['menu-switch'] = () => toggleMenu();
 
   const sw = document.createElement('button');
   sw.id = 'menuSwitch'; sw.type = 'button';
-  sw.onclick = () => { localStorage.setItem('son_sidemenu', localStorage.getItem('son_sidemenu') === '1' ? '0' : '1'); applyMenu(); };
+  sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', 'Switch dashboard menu between vertical side menu and horizontal top menu');
+  sw.onclick = () => toggleMenu();
   document.body.appendChild(sw);
 
   const oldRender = render;
@@ -2865,11 +3154,19 @@ document.addEventListener('submit',e=>{
     cfg.phones.map(p=>`<a href="tel:${esc(p)}" style="color:#fde68a">${esc(p)}</a>`).join(' · ');
 
   const u=me();
+  const savedDash=loadDashState();
   if(u){
     state.page='dashboard';
-    state.tab=(TABS[u.role]||TABS.student)[0][0];
+    const myTabs=TABS[u.role]||TABS.student;
+    /* stay on the tab you left — fall back to the first tab only if that tab is not yours */
+    state.tab=savedDash&&myTabs.some(t=>t[0]===savedDash.tab)?savedDash.tab:myTabs[0][0];
+    if(savedDash&&savedDash.child)state.child=savedDash.child;
   }else{
-    state.page='home';
+    state.page=savedDash&&['home','about','contact','auth'].indexOf(savedDash.page)>=0?savedDash.page:'home';
+    /* users may not be loaded yet at startup — keep the saved tab so sbBoot restores it, never Overview by force */
+    if(savedDash&&savedDash.tab)state.tab=savedDash.tab;
+    if(savedDash&&savedDash.child)state.child=savedDash.child;
+    if(savedDash&&savedDash.page==='dashboard'&&AUTH.s)state.page='dashboard';
   }
   render();
   sbBoot();

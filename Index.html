@@ -2620,6 +2620,237 @@ document.addEventListener('submit',e=>{
   }
 });
 
+
+/* ===== SONLINE: live video (JaaS), chat, side menu ===== */
+(function(){
+  const JAAS_FN = () => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/functions/v1/jaas-token';
+  const REST = p => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/rest/v1/' + p;
+  const LIVE = { classes: [], loaded: false, current: null };
+  const CHAT = { groups: [], msgs: [], gid: null, loaded: false, timer: null };
+
+  /* ---------- 1. tabs: add Chat after Overview for every role ---------- */
+  ['student','teacher','admin','parent'].forEach(role => {
+    const list = TABS[role]; if (!list) return;
+    if (list.some(t => t[0] === 'chat')) return;
+    if (role === 'parent') return; // parents do not chat
+    const at = Math.max(1, list.findIndex(t => t[0] === 'live'));
+    list.splice(at + 1, 0, ['chat', 'Chat', '💬']);
+  });
+  VIEWS.chat = u => chatHTML(u);
+
+  /* ---------- 2. VIDEO inside My Live ---------- */
+  const oldLive = VIEWS.live;
+  VIEWS.live = u => {
+    if (u.role === 'parent') return oldLive(u);
+    if (!LIVE.loaded) {
+      loadClasses().then(() => { if (state.tab === 'live') render(); });
+      return '<div class="card"><p class="mut">Loading live classes…</p></div>' + oldLive(u);
+    }
+    const isAdmin = u.role === 'admin';
+    const rows = LIVE.classes.map(c => `
+      <div class="rowline">
+        <div><b>${esc(c.title)}</b>
+          <div class="mut small">${c.starts_at ? fmtDT(new Date(c.starts_at).getTime()) : 'Anytime'} · ${c.duration_minutes || 60} min</div></div>
+        <button class="btn sm ok" data-act="jaas-join" data-id="${c.id}">▶ Join</button>
+      </div>`).join('') || '<p class="mut">No live class has been set up for you yet.</p>';
+    return `
+      <div class="card"><h3>🎥 Live video classes</h3>${rows}
+        <p class="mut small" style="margin-top:8px">The teacher lets you in from the waiting room.</p></div>
+      <div id="jaasBox"></div>
+      ${isAdmin ? adminClassForm() : ''}
+      ${oldLive(u)}`;
+  };
+
+  function adminClassForm() {
+    return `<div class="card"><h3>➕ New live class</h3>
+      <input id="lcTitle" placeholder="Class title, e.g. Grade 9 Maths" style="width:100%;margin:6px 0">
+      <input id="lcWhen" type="datetime-local" style="width:100%;margin:6px 0">
+      <p class="mut small">Students are added to a class in the Supabase table live_class_students.</p>
+      <button class="btn sm" data-act="jaas-create">Create class</button></div>`;
+  }
+
+  async function loadClasses() {
+    try {
+      await authFresh();
+      const r = await fetch(REST('live_classes?select=*&order=starts_at.asc'), { headers: sbHeaders() });
+      LIVE.classes = r.ok ? await r.json() : [];
+    } catch (e) { LIVE.classes = []; }
+    LIVE.loaded = true;
+  }
+
+  A['jaas-create'] = async () => {
+    const title = ($('#lcTitle') || {}).value || '';
+    const when = ($('#lcWhen') || {}).value || '';
+    if (!title.trim()) return toast('Type a class title first.', true);
+    try {
+      await authFresh();
+      const body = { title: title.trim() };
+      if (when) body.starts_at = new Date(when).toISOString();
+      const r = await fetch(REST('live_classes'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=minimal' }), body: JSON.stringify(body) });
+      if (!r.ok) throw new Error('Could not create (' + r.status + ')');
+      LIVE.loaded = false; toast('Class created.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  let jaasScript = null;
+  function loadJaasApi(appId) {
+    if (window.JitsiMeetExternalAPI) return Promise.resolve();
+    if (jaasScript) return jaasScript;
+    jaasScript = new Promise((ok, bad) => {
+      const s = document.createElement('script');
+      s.src = 'https://8x8.vc/' + appId + '/external_api.js';
+      s.onload = ok; s.onerror = () => bad(new Error('Could not load the video system.'));
+      document.head.appendChild(s);
+    });
+    return jaasScript;
+  }
+
+  A['jaas-join'] = async el => {
+    const box = $('#jaasBox'); if (!box) return;
+    box.innerHTML = '<div class="card"><p class="mut">Opening the class…</p></div>';
+    try {
+      await authFresh();
+      const r = await fetch(JAAS_FN(), {
+        method: 'POST', headers: sbHeaders(),
+        body: JSON.stringify({ classId: el.dataset.id })
+      });
+      const j = await r.json();
+      if (!r.ok || !j.token) throw new Error(j.error || 'Could not join.');
+      await loadJaasApi(j.appId);
+      box.innerHTML = '<div class="card"><h3>' + esc(j.title) + '</h3>' +
+        '<div id="jaasMount" style="height:70vh;min-height:420px"></div>' +
+        '<button class="btn sm r" data-act="jaas-leave" style="margin-top:10px">Leave class</button></div>';
+      LIVE.current = new JitsiMeetExternalAPI('8x8.vc', {
+        roomName: j.appId + '/' + j.roomName,
+        jwt: j.token,
+        parentNode: $('#jaasMount'),
+        width: '100%', height: '100%'
+      });
+      box.scrollIntoView({ behavior: 'smooth' });
+    } catch (e) { box.innerHTML = ''; toast(e.message, true); }
+  };
+
+  A['jaas-leave'] = () => {
+    try { LIVE.current && LIVE.current.dispose(); } catch (e) {}
+    LIVE.current = null;
+    const box = $('#jaasBox'); if (box) box.innerHTML = '';
+  };
+
+  /* ---------- 3. CHAT ---------- */
+  function chatHTML(u) {
+    if (!CHAT.loaded) {
+      loadChat().then(() => { if (state.tab === 'chat') render(); });
+      return '<h2>💬 Chat</h2><div class="card"><p class="mut">Loading chat…</p></div>';
+    }
+    const isAdmin = u.role === 'admin';
+    const g = CHAT.groups.find(x => x.id === CHAT.gid) || CHAT.groups[0];
+    if (g) CHAT.gid = g.id;
+    const list = CHAT.groups.map(x => `<button class="btn sm ${x.id === CHAT.gid ? '' : 'o'}" data-act="chat-pick" data-id="${x.id}">${esc(x.name || 'Chat')}</button>`).join(' ');
+    const myId = AUTH.s && AUTH.s.uid;
+    const msgs = CHAT.msgs.filter(m => m.group_id === CHAT.gid).map(m => `
+      <div style="margin:6px 0;text-align:${m.sender_id === myId ? 'right' : 'left'}">
+        <span style="display:inline-block;max-width:80%;padding:8px 12px;border-radius:14px;background:${m.sender_id === myId ? '#ede9fe' : '#f1f5f9'}">${esc(m.body || '')}</span>
+      </div>`).join('') || '<p class="mut">No messages yet.</p>';
+    return `<h2>💬 Chat</h2>
+      <div class="card">${list || '<p class="mut">You are not in any chat group yet.</p>'}
+        ${isAdmin ? '<button class="btn sm ok" data-act="chat-newgroup">➕ New group</button>' : ''}</div>
+      ${g ? `<div class="card"><h3>${esc(g.name || 'Chat')}${g.is_locked ? ' 🔒' : ''}</h3>
+        <div id="chatLog" style="max-height:50vh;overflow:auto;padding:4px">${msgs}</div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <input id="chatInput" placeholder="Type a message…" style="flex:1">
+          <button class="btn" data-act="chat-send">Send</button></div></div>` : ''}`;
+  }
+
+  async function loadChat() {
+    try {
+      await authFresh();
+      const g = await fetch(REST('chat_groups?select=*&order=created_at.asc'), { headers: sbHeaders() });
+      CHAT.groups = g.ok ? await g.json() : [];
+      if (!CHAT.gid && CHAT.groups[0]) CHAT.gid = CHAT.groups[0].id;
+      await loadMsgs();
+    } catch (e) { CHAT.groups = []; }
+    CHAT.loaded = true;
+    clearInterval(CHAT.timer);
+    CHAT.timer = setInterval(async () => {
+      if (state.tab !== 'chat' || document.hidden) return;
+      const before = CHAT.msgs.length;
+      await loadMsgs();
+      if (CHAT.msgs.length !== before) { render(); scrollChat(); }
+    }, 4000);
+  }
+
+  async function loadMsgs() {
+    if (!CHAT.gid) { CHAT.msgs = []; return; }
+    const r = await fetch(REST('chat_messages?select=*&group_id=eq.' + encodeURIComponent(CHAT.gid) + '&order=created_at.asc&limit=300'), { headers: sbHeaders() });
+    CHAT.msgs = r.ok ? await r.json() : [];
+  }
+  const scrollChat = () => { const l = $('#chatLog'); if (l) l.scrollTop = l.scrollHeight; };
+
+  A['chat-pick'] = async el => { CHAT.gid = el.dataset.id; await loadMsgs(); render(); scrollChat(); };
+
+  A['chat-send'] = async () => {
+    const inp = $('#chatInput'); const body = inp && inp.value.trim();
+    if (!body || !CHAT.gid) return;
+    try {
+      await authFresh();
+      const r = await fetch(REST('chat_messages'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=minimal' }), body: JSON.stringify({ group_id: CHAT.gid, body }) });
+      if (!r.ok) throw new Error('Message not sent. You may be muted or the chat is locked.');
+      inp.value = ''; await loadMsgs(); render(); scrollChat();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  A['chat-newgroup'] = async () => {
+    const name = prompt('Name of the new chat group?'); if (!name) return;
+    try {
+      await authFresh();
+      const r = await fetch(REST('chat_groups'), { method: 'POST', headers: sbHeaders({ Prefer: 'return=representation' }), body: JSON.stringify({ name: name.trim() }) });
+      if (!r.ok) throw new Error('Could not create the group.');
+      CHAT.loaded = false; toast('Group created. Add members in Supabase, table chat_members.'); render();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target && e.target.id === 'chatInput') A['chat-send']();
+  });
+
+  /* ---------- 4. SIDE MENU switch ---------- */
+  const css = document.createElement('style');
+  css.textContent = `
+    body.side-menu .tabs{flex-direction:column;overflow:visible;position:sticky;top:10px;align-self:flex-start;width:210px;padding:8px}
+    body.side-menu .tab{text-align:left;border-radius:14px}
+    body.side-menu #dashBody{min-width:0;flex:1}
+    body.side-menu .dash-flex{display:flex;gap:16px;align-items:flex-start}
+    @media (max-width:760px){ body.side-menu .dash-flex{display:block} body.side-menu .tabs{flex-direction:row;overflow-x:auto;width:auto;position:static} body.side-menu .tab{border-radius:40px} }
+    #menuSwitch{position:fixed;right:12px;bottom:12px;z-index:50;border:0;border-radius:40px;padding:10px 14px;background:#7c3aed;color:#fff;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  `;
+  document.head.appendChild(css);
+
+  const applyMenu = () => {
+    const side = localStorage.getItem('son_sidemenu') === '1';
+    document.body.classList.toggle('side-menu', side);
+    const btn = $('#menuSwitch'); if (btn) btn.textContent = side ? '⬆ Top menu' : '⬅ Side menu';
+    const tabs = document.querySelector('.tabs'), body = $('#dashBody');
+    if (tabs && body && !tabs.parentNode.classList.contains('dash-flex')) {
+      const wrap = document.createElement('div'); wrap.className = 'dash-flex';
+      tabs.parentNode.insertBefore(wrap, tabs); wrap.appendChild(tabs); wrap.appendChild(body);
+    }
+  };
+
+  const sw = document.createElement('button');
+  sw.id = 'menuSwitch'; sw.type = 'button';
+  sw.onclick = () => { localStorage.setItem('son_sidemenu', localStorage.getItem('son_sidemenu') === '1' ? '0' : '1'); applyMenu(); };
+  document.body.appendChild(sw);
+
+  const oldRender = render;
+  window.render = render = function () {
+    oldRender.apply(this, arguments);
+    sw.style.display = document.querySelector('.tabs') ? '' : 'none';
+    applyMenu();
+  };
+  applyMenu();
+})();
+
+
 /* =========================================================================
    INIT
    ========================================================================= */

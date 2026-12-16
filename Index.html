@@ -1057,7 +1057,7 @@ function dashHTML(u){
   const tabs=TABS[u.role]||TABS.student;
   if(!tabs.some(t=>t[0]===state.tab))state.tab=tabs[0][0];
   const lockedOut=u.role==='student'&&!profileDone(u);
-  if(lockedOut&&state.tab!=='profile'){state.tab='profile';state.edit=true}
+  if(lockedOut&&state.tab!=='profile'&&state.tab!=='live'){state.tab='profile';state.edit=true}
   const fn=VIEWS[state.tab]||(()=>'');
   let body='';
   try{body=fn(u)}catch(e){console.error(e);body='<div class="card"><p>Something went wrong on this page.</p></div>'}
@@ -1081,7 +1081,7 @@ function dashHTML(u){
   </div>
   ${bdayHTML}
   <div class="tabs">
-    ${tabs.map(t=>{const lk=lockedOut&&t[0]!=='profile';return `<button type="button" class="tab ${state.tab===t[0]?'on':''}" ${lk?'style="opacity:.45;cursor:not-allowed" title="Complete your profile to unlock"':''} data-act="tab" data-tab="${t[0]}">${lk?'🔒':t[2]} ${t[1]}</button>`}).join('')}
+    ${tabs.map(t=>{const lk=lockedOut&&t[0]!=='profile'&&t[0]!=='live';return `<button type="button" class="tab ${state.tab===t[0]?'on':''}" ${lk?'style="opacity:.45;cursor:not-allowed" title="Complete your profile to unlock"':''} data-act="tab" data-tab="${t[0]}">${lk?'🔒':t[2]} ${t[1]}</button>`}).join('')}
   </div>
   <div id="dashBody">${body}</div>`;
 }
@@ -2090,7 +2090,7 @@ A.portal=()=>go(me()?'dashboard':'auth');
 A['go-register']=()=>{state.authMode='register';go('auth')};
 A['go-login']=()=>{state.authMode='login';go('auth')};
 A.logout=()=>{try{fetch(authUrl('logout'),{method:'POST',headers:sbHeaders()})}catch(e){}authSet(null);DB.users=[];SBT.forEach(t=>{DB[t]=[]});state.page='home';state.tab='overview';render();toast('Logged out. See you soon!')};
-A.tab=el=>{const cu=me();if(cu&&cu.role==='student'&&!profileDone(cu)&&el.dataset.tab!=='profile'){toast('Please complete your profile first to unlock this page.',true);return}state.tab=el.dataset.tab;state.edit=false;render();window.scrollTo({top:0,behavior:'smooth'})};
+A.tab=el=>{const cu=me();if(cu&&cu.role==='student'&&!profileDone(cu)&&el.dataset.tab!=='profile'&&el.dataset.tab!=='live'){toast('Please complete your profile first to unlock this page.',true);return}state.tab=el.dataset.tab;state.edit=false;render();window.scrollTo({top:0,behavior:'smooth'})};
 A.back=()=>{state.cur=null;render()};
 async function copyText(t,msg){
   try{await navigator.clipboard.writeText(t)}
@@ -2637,12 +2637,22 @@ document.addEventListener('submit',e=>{
 (function(){
   const JAAS_FN = () => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/functions/v1/jaas-token';
   const REST = p => String(cfg.supabaseUrl).replace(/\/+$/,'') + '/rest/v1/' + p;
-  const LIVE = { classes: [], seats: [], loaded: false, current: null };
+  const LIVE = { classes: [], seats: [], loaded: false, loading: null, error: '', loadedAt: 0, attemptAt: 0, current: null };
   const CHAT = { groups: [], msgs: [], members: [], gid: null, loaded: false, timer: null, admin: null };
   const myUid = () => AUTH.s && AUTH.s.uid ? AUTH.s.uid : null;
   const userById = id => (typeof users === 'function' ? users() : []).find(x => String(x.id) === String(id));
   const userName = id => { const x = userById(id); return x ? (x.fullname || x.email || 'User') : 'User'; };
-  const studentUsers = () => (typeof users === 'function' ? users() : []).filter(x => x.role === 'student' && x.id);
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const studentUsers = () => {
+    const list = (typeof users === 'function' ? users() : []).filter(x => x.role === 'student' && x.id);
+    const byEmail = new Map();
+    list.forEach(st => {
+      const key = String(st.email || st.id).toLowerCase();
+      const prev = byEmail.get(key);
+      if (!prev || (!uuidRe.test(String(prev.id)) && uuidRe.test(String(st.id)))) byEmail.set(key, st);
+    });
+    return Array.from(byEmail.values());
+  };
   const allUsers = () => (typeof users === 'function' ? users() : []).filter(x => x.id);
   async function rest(method, path, body, prefer) {
     await authFresh();
@@ -2679,18 +2689,63 @@ document.addEventListener('submit',e=>{
   VIEWS.chat = u => chatHTML(u);
 
   /* ---------- LIVE CLASSES ---------- */
+  function mySeatInfo() {
+    const meUser = (typeof me === 'function') ? me() : null;
+    const keys = new Set();
+    [myUid(), meUser && meUser.id, meUser && meUser.rid].forEach(v => { if (v !== null && v !== undefined && v !== '') keys.add(String(v)); });
+    return { keys: keys, email: meUser && meUser.email ? String(meUser.email).toLowerCase() : '' };
+  }
+  function seatIsMine(s) {
+    if (!s) return false;
+    const info = mySeatInfo();
+    const cands = [s.user_id, s.student_id, s.uid, s.userId];
+    if (cands.some(v => v !== null && v !== undefined && info.keys.has(String(v)))) return true;
+    const seatEmail = String(s.email || s.student_email || '').toLowerCase();
+    if (info.email && seatEmail && seatEmail === info.email) return true;
+    if (info.email && typeof users === 'function') {
+      const owner = users().find(x => cands.some(v => v !== null && v !== undefined && String(x.id) === String(v)));
+      if (owner && String(owner.email || '').toLowerCase() === info.email) return true;
+    }
+    return false;
+  }
+  function classStatus(c) {
+    const start = c && c.starts_at ? new Date(c.starts_at).getTime() : null;
+    if (!start || isNaN(start)) return { key: 'anytime', label: 'Room open', start: null };
+    const end = start + ((parseInt(c.duration_minutes, 10) || 60) * 60000);
+    const now = Date.now();
+    if (now < start - 10 * 60000) return { key: 'upcoming', label: 'Upcoming', start: start };
+    if (now <= end) return { key: 'now', label: 'Live now', start: start };
+    return { key: 'ended', label: 'Finished', start: start };
+  }
+  function classOrder(d) {
+    const k = d.status.key;
+    if (d.mine && k === 'now') return 0;
+    if (k === 'now') return 1;
+    if (d.mine && k === 'upcoming') return 2;
+    if (k === 'upcoming') return 3;
+    if (d.mine && k === 'anytime') return 4;
+    if (k === 'anytime') return 5;
+    if (d.mine) return 6;
+    return 7;
+  }
   const oldLive = VIEWS.live;
   VIEWS.live = u => {
     if (u.role === 'parent' && !oldLive) return '<div class="card"><p class="mut">No live classes.</p></div>';
     if (!LIVE.loaded) {
-      loadClasses().then(() => { if (state.tab === 'live') render(); });
-      return '<div class="card"><p class="mut">Loading live classes…</p></div>' + (oldLive ? oldLive(u) : '');
+      if (!LIVE.loading && Date.now() - (LIVE.attemptAt || 0) > 8000) kickLoadClasses();
+      const head = LIVE.error
+        ? '<div class="card"><h3>🎥 Live video classes</h3><p class="mut">Your classes could not be loaded just now (' + esc(LIVE.error) + '). Press Refresh to try again.</p><button type="button" class="btn sm ok" data-act="lc-refresh">↻ Refresh</button></div>'
+        : '<div class="card"><p class="mut">Loading live classes…</p></div>';
+      return head + (oldLive ? oldLive(u) : '');
     }
+    maybeRefreshClasses();
     const adminNow = isChatAdmin(u) || u.role === 'admin';
-    const myId = myUid();
-    const rows = LIVE.classes.map(c => {
+    const decorated = LIVE.classes.map(c => {
       const seats = LIVE.seats.filter(s => String(s.class_id) === String(c.id));
-      const mine = myId && seats.some(s => String(s.user_id) === String(myId));
+      return { c: c, seats: seats, mine: seats.some(seatIsMine), status: classStatus(c) };
+    }).sort((a, b) => (classOrder(a) - classOrder(b)) || ((a.status.start || 0) - (b.status.start || 0)));
+    const rows = decorated.map(d => {
+      const c = d.c; const seats = d.seats; const mine = d.mine; const status = d.status;
       const seatNames = seats.map(s => esc(userName(s.user_id))).join(', ') || 'No students added yet';
       const seatBtns = adminNow ? seats.map(s =>
         ' <span class="mut small">' + esc(userName(s.user_id)) + '</span> <button type="button" class="btn sm r" data-act="lc-seat-del" data-id="' + c.id + '" data-user="' + s.user_id + '">Remove seat</button>').join('') : '';
@@ -2700,13 +2755,25 @@ document.addEventListener('submit',e=>{
       const adminBtns = adminNow ? '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">' +
         '<button type="button" class="btn sm o" data-act="lc-edit" data-id="' + c.id + '">✏️ Edit class</button>' +
         '<button type="button" class="btn sm r" data-act="lc-delete" data-id="' + c.id + '">🗑 Delete class</button></div>' : '';
-      return '<div class="rowline"><div><b>' + esc(c.title) + '</b>' + (mine ? ' <span class="badge">✓ You are added</span>' : '') +
-        '<div class="mut small">' + (c.starts_at ? fmtDT(new Date(c.starts_at).getTime()) : 'Anytime') + ' · ' + (c.duration_minutes || 60) + ' min' +
+      const statusBadge = status.key === 'now' ? ' <span class="badge ok">🔴 Live now</span>' : status.key === 'upcoming' ? ' <span class="badge warn">⏰ Upcoming</span>' : status.key === 'ended' ? ' <span class="badge">Finished</span>' : '';
+      const whenTxt = status.start ? fmtDT(status.start) : 'Anytime — the room is open';
+      const seatLine = adminNow
+        ? '<div class="mut small">🎓 Seats (' + seats.length + '): ' + seatNames + seatBtns + '</div>'
+        : (mine ? '<div class="mut small">🎓 You are on the list for this class.</div>' : '<div class="mut small">🎓 Seats (' + seats.length + ')</div>');
+      return '<div class="rowline"><div><b>' + esc(c.title) + '</b>' + statusBadge + (mine ? ' <span class="badge">✓ You are added</span>' : '') +
+        '<div class="mut small">' + whenTxt + ' · ' + (c.duration_minutes || 60) + ' min' +
         (c.room_name ? ' · Room: ' + esc(c.room_name) : '') + '</div>' +
-        '<div class="mut small">🎓 Seats (' + seats.length + '): ' + seatNames + seatBtns + '</div>' + addBox + adminBtns + '</div>' +
-        '<button type="button" class="btn sm ok" data-act="jaas-join" data-id="' + c.id + '">▶ Join video chat</button></div>';
-    }).join('') || '<p class="mut">No live class has been set up for you yet.</p>';
-    return '<div class="card"><h3>🎥 Live video classes</h3>' + rows +
+        seatLine + addBox + adminBtns + '</div>' +
+        '<button type="button" class="btn ok" data-act="jaas-join" data-id="' + c.id + '">🎥 Join Live Class</button></div>';
+    }).join('');
+    const emptyHtml = rows ? '' : '<p class="mut">' + (LIVE.error
+      ? 'Your classes could not be loaded just now (' + esc(LIVE.error) + '). Press Refresh to try again.'
+      : (adminNow ? 'No live class has been set up for you yet.' : 'No live class is showing for you yet. If your teacher has added you to a class, press Refresh — your class appears here as soon as it is set up.')) + '</p>';
+    const profileNote = (u.role === 'student' && typeof profileDone === 'function' && !profileDone(u))
+      ? '<p class="note">You can join live classes now. Please also complete your profile when you get a chance. <button type="button" class="btn sm gold" data-act="tab" data-tab="profile" style="margin-left:8px">Complete profile</button></p>' : '';
+    const errNote = LIVE.error ? '<p class="mut small">Last refresh had a problem (' + esc(LIVE.error) + '). Press Refresh to try again.</p>' : '';
+    return '<div class="card"><h3>🎥 Live video classes</h3>' + profileNote + emptyHtml + rows + errNote +
+      '<div style="margin-top:8px"><button type="button" class="btn sm o" data-act="lc-refresh">↻ Refresh</button></div>' +
       '<p class="mut small" style="margin-top:8px">The teacher lets you in from the waiting room.</p></div>' +
       '<div id="jaasBox"></div>' +
       (adminNow ? adminClassForm() : '') +
@@ -2722,17 +2789,68 @@ document.addEventListener('submit',e=>{
       '<button type="button" class="btn sm" data-act="jaas-create">Create class</button></div>';
   }
 
-  async function loadClasses() {
-    try {
-      const [cls, seats] = await Promise.all([
-        restGet('live_classes?select=*&order=starts_at.asc'),
-        restGet('live_class_students?select=*')
-      ]);
-      LIVE.classes = Array.isArray(cls) ? cls : [];
-      LIVE.seats = Array.isArray(seats) ? seats : [];
-    } catch (e) { LIVE.classes = []; LIVE.seats = []; }
-    LIVE.loaded = true;
+  function seatMergeKey(s) { return String(s.class_id || '') + '|' + String(s.user_id || s.student_id || s.uid || s.userId || ''); }
+  function mergeSeatRows(rows) {
+    const seen = new Map();
+    (rows || []).forEach(r => { if (Array.isArray(r)) r.forEach(s => { if (s) seen.set(seatMergeKey(s), s); }); });
+    return Array.from(seen.values());
   }
+  async function fetchClassesAndSeats() {
+    let firstErr = null;
+    const seatJobs = [rest('GET', 'live_class_students?select=*').catch(e => { firstErr = firstErr || e; return null; })];
+    mySeatInfo().keys.forEach(id => {
+      seatJobs.push(rest('GET', 'live_class_students?select=*&user_id=eq.' + encodeURIComponent(id)).catch(() => null));
+    });
+    const seatResults = await Promise.all(seatJobs);
+    const seats = mergeSeatRows(seatResults);
+    let classes = null;
+    try { classes = await rest('GET', 'live_classes?select=*&order=starts_at.asc'); }
+    catch (e) { firstErr = firstErr || e; }
+    if (Array.isArray(classes) && !classes.length) {
+      const cids = Array.from(new Set(seats.map(s => s.class_id).filter(Boolean)));
+      if (cids.length) {
+        try {
+          const extra = await rest('GET', 'live_classes?select=*&id=in.(' + cids.map(x => encodeURIComponent(x)).join(',') + ')');
+          if (Array.isArray(extra) && extra.length) classes = extra;
+        } catch (e) {}
+      }
+    }
+    if (!Array.isArray(classes)) throw (firstErr || new Error('Could not load live classes.'));
+    return { classes: classes, seats: seats };
+  }
+  async function loadClasses() {
+    if (LIVE.loading) return LIVE.loading;
+    LIVE.attemptAt = Date.now();
+    LIVE.loading = (async () => {
+      try {
+        const data = await fetchClassesAndSeats();
+        const changed = JSON.stringify(data.classes) !== JSON.stringify(LIVE.classes) || JSON.stringify(data.seats) !== JSON.stringify(LIVE.seats);
+        LIVE.classes = data.classes; LIVE.seats = data.seats;
+        LIVE.error = ''; LIVE.loaded = true; LIVE.loadedAt = Date.now();
+        return changed;
+      } catch (e) {
+        LIVE.error = (e && e.message) || 'Could not load live classes.';
+        return false;
+      } finally { LIVE.loading = null; }
+    })();
+    return LIVE.loading;
+  }
+  function kickLoadClasses() {
+    const wasLoaded = LIVE.loaded;
+    loadClasses().then(changed => { if (state.tab === 'live' && (changed || !wasLoaded)) render(); }).catch(() => {});
+  }
+  function maybeRefreshClasses() {
+    if (!LIVE.loaded || LIVE.loading || LIVE.current) return;
+    if (Date.now() - (LIVE.loadedAt || 0) < 45000) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return;
+    kickLoadClasses();
+  }
+  A['lc-refresh'] = async () => {
+    if (LIVE.current) { toast('Leave the class first, then refresh the list.'); return; }
+    LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; render();
+  };
 
   A['jaas-create'] = async () => {
     const title = ($('#lcTitle') || {}).value || '';
@@ -2744,7 +2862,7 @@ document.addEventListener('submit',e=>{
       if (when) body.starts_at = new Date(when).toISOString();
       if (myUid()) body.created_by = myUid();
       await rest('POST', 'live_classes', body, 'return=minimal');
-      LIVE.loaded = false; toast('Class created. Now add student seats on the class.'); render();
+      LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; toast('Class created. Now add student seats on the class.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -2757,7 +2875,7 @@ document.addEventListener('submit',e=>{
       const body = { title: title.trim() || c.title, duration_minutes: parseInt(dur, 10) || 60 };
       body.starts_at = when.trim() ? new Date(when.trim()).toISOString() : null;
       await rest('PATCH', 'live_classes?id=eq.' + encodeURIComponent(c.id), body, 'return=minimal');
-      LIVE.loaded = false; toast('Class updated.'); render();
+      LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; toast('Class updated.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -2765,23 +2883,26 @@ document.addEventListener('submit',e=>{
     if (!confirm('Delete this live class? Its seats will also be removed.')) return;
     try {
       await rest('DELETE', 'live_classes?id=eq.' + encodeURIComponent(el.dataset.id), undefined, 'return=minimal');
-      LIVE.loaded = false; toast('Class deleted.'); render();
+      LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; toast('Class deleted.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
   A['lc-seat-add'] = async el => {
     const sel = document.getElementById('seatSel-' + el.dataset.id);
     const uid2 = sel && sel.value; if (!uid2) return toast('Choose a student first.', true);
+    const stu = studentUsers().find(x => String(x.id) === String(uid2));
+    if (stu && !uuidRe.test(String(stu.id))) return toast('That student record is not linked to a login yet. Ask the student to register and log in first, then add them again.', true);
+    if (LIVE.seats.some(s => String(s.class_id) === String(el.dataset.id) && String(s.user_id) === String(uid2))) return toast('That student is already added to this class.');
     try {
       await rest('POST', 'live_class_students', { class_id: el.dataset.id, user_id: uid2 }, 'return=minimal');
-      LIVE.loaded = false; toast('Student seat added.'); render();
+      LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; toast('Student seat added.'); render();
     } catch (e) { toast(e.message, true); }
   };
 
   A['lc-seat-del'] = async el => {
     try {
       await rest('DELETE', 'live_class_students?class_id=eq.' + encodeURIComponent(el.dataset.id) + '&user_id=eq.' + encodeURIComponent(el.dataset.user), undefined, 'return=minimal');
-      LIVE.loaded = false; toast('Seat removed.'); render();
+      LIVE.loaded = false; LIVE.error = ''; LIVE.attemptAt = 0; toast('Seat removed.'); render();
     } catch (e) { toast(e.message, true); }
   };
 

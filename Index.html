@@ -2933,12 +2933,16 @@ document.addEventListener('submit',e=>{
 
   function ensureJaasBox(el) {
     let box = $('#jaasBox');
-    if (box) return box;
+    if (box && box.isConnected) return box;
+    /* Lives directly on the page (not inside the dashboard), so redraws of the dashboard
+       never destroy a running class. It is hidden automatically when empty. */
+    if (!$('#jaasBoxStyle')) {
+      const st = document.createElement('style'); st.id = 'jaasBoxStyle';
+      st.textContent = '#jaasBox{position:fixed;inset:0;z-index:150;overflow:auto;background:rgba(15,23,42,.78);padding:12px}#jaasBox:empty{display:none}#jaasBox .card{max-width:1100px;margin:0 auto 12px}';
+      document.head.appendChild(st);
+    }
     box = document.createElement('div'); box.id = 'jaasBox';
-    const card = el && el.closest ? el.closest('.rowline') : null;
-    if (card && card.parentNode) card.parentNode.insertBefore(box, card.nextSibling);
-    else if (el && el.parentNode) el.parentNode.appendChild(box);
-    else document.body.appendChild(box);
+    document.body.appendChild(box);
     return box;
   }
 
@@ -3001,9 +3005,18 @@ document.addEventListener('submit',e=>{
       try {
         await authFresh();
         if (!AUTH.s || !AUTH.s.access_token) throw new Error('Please log in first.');
-        const r = await fetch(JAAS_FN(), { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ classId: classId, roomName: room }) });
+        const askFn = () => fetch(JAAS_FN(), { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ classId: classId, class_id: classId, roomName: room }) });
+        let r;
+        try { r = await askFn(); } catch (netErr) { await new Promise(z => setTimeout(z, 1200)); r = await askFn(); }
+        if (r.status >= 500) { await new Promise(z => setTimeout(z, 1200)); try { r = await askFn(); } catch (e2) {} }
         let j = null; try { j = await r.json(); } catch (e) {}
-        if (!r.ok) throw new Error((j && j.error) || ('Could not join (' + r.status + ').'));
+        if (!r.ok) {
+          const why = r.status === 401 ? 'Your login has expired. Please log out and log in again.'
+            : r.status === 403 ? 'You are not seated in this class yet. Ask your teacher to add you.'
+            : r.status === 404 ? 'The video service is not published yet (function jaas-token not found).'
+            : ((j && (j.error || j.message)) || ('Could not join (' + r.status + ').'));
+          throw new Error(why);
+        }
         const token = j && (j.token || j.jwt);
         let app = String((j && (j.appId || j.app_id)) || '').trim().replace(/^8x8\.vc\//, '').replace(/\/$/, '');
         let roomFromFn = String((j && (j.roomName || j.room_name || j.room)) || room).trim();
@@ -3017,36 +3030,25 @@ document.addEventListener('submit',e=>{
           });
         return;
       } catch (e) { lastErr = e; }
-      /* 2) Fallback: public video room using this class's room name,
-         so Join still works even if the private service is unavailable. */
-      try {
-        const meUser = (typeof me === 'function') ? me() : null;
-        const apiOptions = { roomName: room, configOverwrite: { prejoinPageEnabled: false } };
-        if (meUser && (meUser.fullname || meUser.email)) apiOptions.userInfo = { displayName: meUser.fullname || meUser.email };
-        await mountVideo(box, title, 'meet.jit.si', 'https://meet.jit.si/external_api.js', {
-          joinUrl: publicUrl,
-          note: 'Opening the video chat for this class. Please allow camera and microphone if your browser asks.',
-          apiOptions: apiOptions
-        });
-        toast('Video chat opened. Please allow camera and microphone if asked.');
-        return;
-      } catch (e) { lastErr = e; }
       /* 3) Last resort: keep a visible join link instead of a blank area. */
       box.innerHTML = '';
       const card = document.createElement('div'); card.className = 'card';
       const h = document.createElement('h3'); h.textContent = title;
       const msg = document.createElement('p'); msg.className = 'mut small';
-      msg.textContent = 'The embedded video could not start (' + (lastErr && lastErr.message ? lastErr.message : 'unknown error') + '). You can still join in a new tab:';
+      msg.textContent = 'The class video could not start: ' + (lastErr && lastErr.message ? lastErr.message : 'unknown error');
+      const retry = document.createElement('button');
+      retry.type = 'button'; retry.className = 'btn ok'; retry.textContent = '🔄 Try again';
+      retry.setAttribute('data-act', 'jaas-join'); retry.setAttribute('data-id', classId); retry.style.marginRight = '8px';
       const a = document.createElement('a');
-      a.className = 'btn ok'; a.href = publicUrl; a.target = '_blank'; a.rel = 'noopener';
-      a.textContent = '🎥 Open video chat in a new tab';
+      a.className = 'btn sm o'; a.href = publicUrl; a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = 'Open public room instead (may have time limits)';
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button'; closeBtn.className = 'btn sm r'; closeBtn.textContent = 'Close';
       closeBtn.setAttribute('data-act', 'jaas-leave'); closeBtn.style.marginLeft = '8px';
-      card.appendChild(h); card.appendChild(msg); card.appendChild(a); card.appendChild(closeBtn);
+      card.appendChild(h); card.appendChild(msg); card.appendChild(retry); card.appendChild(a); card.appendChild(closeBtn);
       box.appendChild(card);
       try { box.scrollIntoView({ behavior: 'smooth' }); } catch (e) {}
-      toast('Could not start the embedded video. Use the link to open it in a new tab.', true);
+      toast('Could not start the class video. Read the message on the screen.', true);
     } finally {
       if (el) { el.disabled = false; el.textContent = originalLabel; }
     }
@@ -3131,13 +3133,73 @@ document.addEventListener('submit',e=>{
     } catch (e) { CHAT.groups = []; }
     CHAT.loaded = true;
     clearInterval(CHAT.timer);
+    /* Backup check: every 2.5 s normally, only every 20 s while instant updates (Realtime) are connected. */
     CHAT.timer = setInterval(async () => {
       if (state.tab !== 'chat' || document.hidden) return;
-      const before = CHAT.msgs.length + ':' + (CHAT.msgs[CHAT.msgs.length - 1] || {}).id;
+      if (CHAT.rtLive && Date.now() - (CHAT.lastPoll || 0) < 20000) return;
+      CHAT.lastPoll = Date.now();
+      const sig = () => CHAT.msgs.map(m => m.id).join(',');
+      const before = sig();
       await loadMsgs();
-      const after = CHAT.msgs.length + ':' + (CHAT.msgs[CHAT.msgs.length - 1] || {}).id;
-      if (after !== before) { render(); scrollChat(); }
-    }, 4000);
+      if (sig() !== before) chatRefreshView();
+    }, 2500);
+    startRealtime();
+  }
+
+  /* Update only the message list (keeps what is being typed, keeps the tab bar and page position). */
+  function chatRefreshView() {
+    if (state.tab !== 'chat') return;
+    const live = $('#chatLog');
+    if (live && CHAT.loaded) {
+      const tmp = document.createElement('div'); tmp.innerHTML = chatHTML(me());
+      const fresh = tmp.querySelector('#chatLog');
+      if (fresh) {
+        const atBottom = live.scrollHeight - live.scrollTop - live.clientHeight < 80;
+        live.innerHTML = fresh.innerHTML;
+        if (atBottom) live.scrollTop = live.scrollHeight;
+        return;
+      }
+    }
+    const inp = $('#chatInput'); const keep = inp ? inp.value : ''; const hadFocus = !!inp && document.activeElement === inp;
+    render();
+    const n = $('#chatInput'); if (n && keep) { n.value = keep; if (hadFocus) n.focus(); }
+    scrollChat();
+  }
+
+  /* Instant messages: Supabase Realtime (loaded only when the chat is opened).
+     If it cannot connect, the 2.5-second backup check above keeps the chat working. */
+  const SBJS_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+  let sbjsP = null;
+  function loadSbJs() {
+    if (window.supabase && window.supabase.createClient) return Promise.resolve();
+    if (sbjsP) return sbjsP;
+    sbjsP = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = SBJS_URL; sc.async = true;
+      sc.onload = () => res(); sc.onerror = () => { sbjsP = null; rej(new Error('Realtime library could not load.')); };
+      document.head.appendChild(sc);
+    });
+    return sbjsP;
+  }
+  async function startRealtime() {
+    if (!CHAT.gid || !AUTH.s || !AUTH.s.access_token) return;
+    try {
+      await loadSbJs();
+      await authFresh();
+      if (!CHAT.rtClient) {
+        CHAT.rtClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, {
+          auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+        });
+      }
+      if (CHAT.rtTok !== AUTH.s.access_token) { CHAT.rtClient.realtime.setAuth(AUTH.s.access_token); CHAT.rtTok = AUTH.s.access_token; }
+      if (CHAT.rtChan && String(CHAT.rtGid) === String(CHAT.gid)) return;
+      if (CHAT.rtChan) { try { CHAT.rtClient.removeChannel(CHAT.rtChan); } catch (e) {} }
+      const gid = CHAT.gid; CHAT.rtGid = gid; CHAT.rtLive = false;
+      const refresh = async () => { await loadMsgs(); chatRefreshView(); };
+      CHAT.rtChan = CHAT.rtClient.channel('sonline-chat-' + gid)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages', filter: 'group_id=eq.' + gid }, refresh)
+        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_messages' }, refresh)
+        .subscribe(status => { if (String(CHAT.rtGid) === String(gid)) CHAT.rtLive = (status === 'SUBSCRIBED'); });
+    } catch (e) { CHAT.rtLive = false; }
   }
 
   async function loadMembers() {
@@ -3154,7 +3216,7 @@ document.addEventListener('submit',e=>{
   const scrollChat = () => { const l = $('#chatLog'); if (l) l.scrollTop = l.scrollHeight; };
   async function refreshChat() { CHAT.loaded = false; CHAT.admin = null; render(); }
 
-  A['chat-pick'] = async el => { CHAT.gid = el.dataset.id; await loadMsgs(); await loadMembers(); render(); scrollChat(); };
+  A['chat-pick'] = async el => { CHAT.gid = el.dataset.id; await loadMsgs(); await loadMembers(); render(); scrollChat(); startRealtime(); };
 
   A['chat-send'] = async () => {
     const inp = $('#chatInput'); const body = inp && inp.value.trim();
@@ -3163,7 +3225,7 @@ document.addEventListener('submit',e=>{
       const payload = { group_id: CHAT.gid, body };
       if (myUid()) payload.sender_id = myUid();
       await rest('POST', 'chat_messages', payload, 'return=minimal');
-      inp.value = ''; await loadMsgs(); render(); scrollChat();
+      inp.value = ''; await loadMsgs(); chatRefreshView(); scrollChat(); inp.focus();
     } catch (e) { toast(e.message + ' — you may be muted or the chat is locked.', true); }
   };
 
@@ -3176,7 +3238,7 @@ document.addEventListener('submit',e=>{
       const payload = { group_id: CHAT.gid, body: (($('#chatInput') || {}).value || '').trim(), image_url: stPublic(metas[0].path) };
       if (myUid()) payload.sender_id = myUid();
       await rest('POST', 'chat_messages', payload, 'return=minimal');
-      await loadMsgs(); render(); scrollChat();
+      await loadMsgs(); chatRefreshView(); scrollChat();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -3184,7 +3246,7 @@ document.addEventListener('submit',e=>{
     if (!confirm('Delete this message?')) return;
     try {
       await rest('DELETE', 'chat_messages?id=eq.' + encodeURIComponent(el.dataset.id), undefined, 'return=minimal');
-      await loadMsgs(); toast('Message deleted.'); render(); scrollChat();
+      await loadMsgs(); toast('Message deleted.'); chatRefreshView();
     } catch (e) { toast(e.message, true); }
   };
 
@@ -3326,9 +3388,23 @@ document.addEventListener('submit',e=>{
 
   const oldRender = render;
   window.render = render = function () {
+    /* applyMenu() moves the tab bar into a new wrapper, and moving an element resets its
+       sideways scroll to the start. So remember the scroll position first and put it back after. */
+    const _oldTabs = document.querySelector('.tabs');
+    const _keepLeft = _oldTabs ? _oldTabs.scrollLeft : 0;
     oldRender.apply(this, arguments);
     sw.style.display = document.querySelector('.tabs') ? '' : 'none';
     applyMenu();
+    const _t = document.querySelector('.tabs');
+    if (_t) {
+      _t.scrollLeft = _keepLeft;
+      const on = _t.querySelector('.tab.on');
+      if (on && _t.scrollWidth > _t.clientWidth) {
+        const r = on.getBoundingClientRect(), tr = _t.getBoundingClientRect();
+        if (r.left < tr.left) _t.scrollLeft -= (tr.left - r.left) + 12;
+        else if (r.right > tr.right) _t.scrollLeft += (r.right - tr.right) + 12;
+      }
+    }
   };
   applyMenu();
 })();
